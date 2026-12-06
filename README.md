@@ -22,6 +22,13 @@ Pick a game, type a version, press **Upload to Steam**. SteamPipe Uploader drive
 - **Version details:** click a version to open all of its details. You can edit its notes any time
   and step through versions with ‹ › (or the arrow keys). The **live** badge shows which build is
   live on each branch.
+- **Live on Steam:** the history shows which build is live on each branch, read from Steam itself.
+  This includes builds set live in Steamworks or by someone else. With a **publisher Web API key**
+  in Steam Core every branch is read (Steam Core 0.1.2+, `apps.betas`). Without one, `steamcmd
+  +app_info_print` reads the default branch and branches without a password. Steam hides
+  password-protected branches from steamcmd, so their badge shows this tool's own record, marked
+  **live?**. The check runs when you open a game (at most every 5 minutes), after every upload,
+  and on **Check again**.
 - **Roll back:** set an older build live again. Steam only allows this in the Steamworks dashboard
   (or with a publisher Web API key, which this module does not ask for). So the dialog copies the
   BuildID and opens the game's Builds page. You set it live there, then mark it as live here.
@@ -33,7 +40,8 @@ Pick a game, type a version, press **Upload to Steam**. SteamPipe Uploader drive
   the game's previous uploads). Uploads keep running when the tab is closed; a desktop notification
   tells you when they finish.
 - **AI tools** (optional): let Claude Code, Codex or Antigravity upload a build for you.
-- **Looks:** several themes, accent color, corner radius, density, font and text size.
+- **Looks & language:** English or Turkish (or follow Windows), several themes, accent color,
+  corner radius, density, font and text size.
 
 ## Requirements
 

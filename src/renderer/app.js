@@ -1,6 +1,9 @@
 "use strict";
 
-const call = (method, body) => window.uploader.call(method, body);
+const { t, tn, tMsg } = window.I18N;
+
+// Errors from the backend are shown in the UI language.
+const call = (method, body) => window.uploader.call(method, body).catch((e) => { throw new Error(tMsg(e && e.message)); });
 
 let S = null;            // state from the backend
 let steam = null;        // Steam Core status: { available, error, username, steamcmdPath, steamcmdFound, sdk } (null = loading)
@@ -34,9 +37,16 @@ const UNITY_EXCLUDES = ["*.pdb", "*_BurstDebugInformation_DoNotShip*", "*_BackUp
 const $ = (id) => document.getElementById(id);
 const $$ = (q, root = document) => Array.from(root.querySelectorAll(q));
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const nFiles = (n, more = "") => `${fmtCount(n)}${more} file${n === 1 && !more ? "" : "s"}`;
-const nEntries = (n) => `${n} history ${n === 1 ? "entry" : "entries"}`;
+// "12 files"; more = "+" when the count is a lower bound (the plural is used then, as for "1+ files").
+const nFiles = (n, more = "") => tn(more ? 2 : n, "file", fmtCount(n) + more);
+
+// The UI language: the setting ("system" | "en" | "tr"), "system" follows the OS.
+function applyLang() {
+  const lang = I18N.setLang(S && S.settings ? S.settings.language : "system", navigator.language);
+  document.documentElement.lang = lang;
+  $$("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  return lang;
+}
 
 function toast(text, ms) {
   const el = $("toast");
@@ -58,18 +68,29 @@ function fmtBytes(n) {
   if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
   return Math.max(1, Math.round(n / 1024)) + " KB";
 }
-const fmtCount = (n) => Number(n || 0).toLocaleString("en-US");
-const fmtDate = (t) => new Date(t * 1000).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const fmtCount = (n) => Number(n || 0).toLocaleString(I18N.locale());
+const fmtDate = (sec) => new Date(sec * 1000).toLocaleString(I18N.locale(), { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+// How long ago (ms timestamp): "just now", "5 min ago", "3 h ago", older ones as a date.
+function fmtAgo(ms) {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return t("just now");
+  if (s < 3600) return t("{n} min ago", { n: Math.floor(s / 60) });
+  if (s < 86400) return t("{n} h ago", { n: Math.floor(s / 3600) });
+  return fmtDate(ms / 1000);
+}
 function fmtDuration(s) {
   s = Math.round(s || 0);
-  return s >= 60 ? Math.floor(s / 60) + " min " + (s % 60) + " s" : s + " s";
+  return s >= 60 ? t("{m} min {s} s", { m: Math.floor(s / 60), s: s % 60 }) : t("{s} s", { s });
 }
 // Time left: rough and calm ("about 4 min"), it doesn't jump every second.
-function fmtEta(s) {
+// short: "~4 min" instead of "about 4 min".
+function fmtEta(s, short) {
   if (s == null) return "";
-  if (s < 45) return "less than a minute";
+  if (s < 45) return t("less than a minute");
   const m = Math.round(s / 60);
-  return m < 60 ? "about " + m + " min" : "about " + Math.floor(m / 60) + " h " + (m % 60) + " min";
+  if (m < 60) return short ? t("~{m} min", { m }) : t("about {m} min", { m });
+  const v = { h: Math.floor(m / 60), m: m % 60 };
+  return short ? t("~{h} h {m} min", v) : t("about {h} h {m} min", v);
 }
 const fmtMB = (mb) => (mb >= 1024 ? (mb / 1024).toFixed(2) + " GB" : Math.round(mb) + " MB");
 
@@ -77,16 +98,17 @@ const fmtMB = (mb) => (mb >= 1024 ? (mb / 1024).toFixed(2) + " GB" : Math.round(
 function phaseDetail(j) {
   if (!j.phase || j.percent == null || j.mb == null) return "";
   const total = j.percent > 0 ? j.mb * 100 / j.percent : null;
-  const what = j.phase === "scan" ? "Scanned" : "Uploaded";
-  return `${what} ${fmtMB(j.mb)}${total ? " / " + fmtMB(total) : ""}${j.rate ? " · " + j.rate + " MB/s" : ""}`;
+  const amount = `${fmtMB(j.mb)}${total ? " / " + fmtMB(total) : ""}`;
+  const what = j.phase === "scan" ? t("Scanned {amount}", { amount }) : t("Uploaded {amount}", { amount });
+  return `${what}${j.rate ? " · " + j.rate + " MB/s" : ""}`;
 }
 
 // Time-left sentence. The upload time of a phase that hasn't started is taken from the previous build.
 function etaText(j) {
   if (j.status !== "running") return "";
-  if (j.eta != null) return fmtEta(j.eta) + " left";
-  if (j.phase === "scan" && j.etaScan != null) return "Scan " + fmtEta(j.etaScan).replace("about ", "~") + " · upload time is known once the scan ends";
-  return "Estimating time left…";
+  if (j.eta != null) return t("{time} left", { time: fmtEta(j.eta) });
+  if (j.phase === "scan" && j.etaScan != null) return t("Scan {time} · upload time is known once the scan ends", { time: fmtEta(j.etaScan, true) });
+  return t("Estimating time left…");
 }
 
 // ---- look -----------------------------------------------------------------
@@ -145,15 +167,15 @@ function setSteam(s) {
 function drawPill() {
   const pill = $("cmdPill");
   let cls = "pill bad", text;
-  if (!steam) { cls = "pill"; text = "Checking Steam Core…"; }
-  else if (!steam.available) text = "Steam Core missing";
-  else if (steam.error) text = "Steam Core error";
-  else if (!steam.steamcmdFound) text = "steamcmd not found";
-  else if (!steam.username) text = "No Steam username";
+  if (!steam) { cls = "pill"; text = t("Checking Steam Core…"); }
+  else if (!steam.available) text = t("Steam Core missing");
+  else if (steam.error) text = t("Steam Core error");
+  else if (!steam.steamcmdFound) text = t("steamcmd not found");
+  else if (!steam.username) text = t("No Steam username");
   else { cls = "pill ok"; text = steam.username; }
   pill.className = cls;
   pill.textContent = text;
-  pill.title = steam ? (steam.error || steam.steamcmdPath || "") : "";
+  pill.title = steam ? (tMsg(steam.error) || steam.steamcmdPath || "") : "";
   $("loginBtn").disabled = !steamReady();
 }
 
@@ -163,10 +185,10 @@ async function openSteamCore() {
 
 function needsCoreView() {
   return `<div class="welcome">
-    <h1>SteamPipe Uploader needs Steam Core</h1>
-    <p>Steam Core holds your Steam username, steamcmd and the Steamworks SDK for all Steam modules.</p>
-    <div class="note bad">${esc((steam && steam.error) || "Steam Core is not installed or is turned off.")}</div>
-    <p class="help">Open Vice → <b>Modules</b>, then install or turn on <b>Steam Core</b>. This page updates by itself.</p>
+    <h1>${t("SteamPipe Uploader needs Steam Core")}</h1>
+    <p>${t("Steam Core holds your Steam username, steamcmd and the Steamworks SDK for all Steam modules.")}</p>
+    <div class="note bad">${esc(tMsg(steam && steam.error) || t("Steam Core is not installed or is turned off."))}</div>
+    <p class="help">${t("Open Vice → <b>Modules</b>, then install or turn on <b>Steam Core</b>. This page updates by itself.")}</p>
   </div>`;
 }
 
@@ -190,6 +212,7 @@ function draftFor(p) {
 
 // ---- main render ------------------------------------------------------------
 function render() {
+  applyLang();
   $("appVersion").textContent = "v" + S.version;
   applyLook(S.settings);
   drawPill();
@@ -210,7 +233,7 @@ function drawSidebar() {
   $("projectList").innerHTML = S.projects.map((p) =>
     `<button class="proj ${p.id === sel && view === "project" ? "active" : ""}" data-id="${esc(p.id)}" draggable="true" ${p.color ? `style="--pc:${esc(p.color)}"` : ""}>
       <i class="pdot"></i><span class="ptxt"><b>${esc(p.name)}</b><span class="sub">${esc(p.appId)}${p.lastVersion ? " · v" + esc(p.lastVersion) : ""}</span></span>
-      ${p.id === runningId ? `<i class="live" title="Uploading"></i>` : ""}
+      ${p.id === runningId ? `<i class="live" title="${esc(t("Uploading"))}"></i>` : ""}
     </button>`).join("");
   $$(".proj").forEach((b) => {
     b.onclick = () => { view = "project"; remember(b.dataset.id); render(); loadScan(); };
@@ -236,27 +259,30 @@ const SOURCE_NAMES = { module: "the Buhar module", standalone: "the Buhar deskto
 function migrationCard() {
   if (S.projects.length || !migration.length) return "";
   return migration.map((m) => {
-    const what = [m.projects ? plural(m.projects, "game") : "", m.history ? nEntries(m.history) : ""].filter(Boolean).join(" and ");
-    const from = SOURCE_NAMES[m.kind] || "an older version";
-    return `<div class="note info migrate"><b>Import ${m.projects ? plural(m.projects, "game") : "your data"} from ${esc(from)}</b>
-      <span>Found ${esc(what)} in ${esc(from)} (<code>${esc(m.dir)}</code>). Games, version history, logs and look settings are copied here; the old data is left untouched.</span>
-      <div class="row" style="margin-top:8px"><button class="btn small primary" data-import="${esc(m.kind)}">Import</button><button class="btn small ghost" data-skip="${esc(m.kind)}">Not now</button></div></div>`;
+    const games = m.projects ? tn(m.projects, "game") : "";
+    const entries = m.history ? tn(m.history, "entry") : "";
+    const what = games && entries ? t("{a} and {b}", { a: games, b: entries }) : games || entries;
+    const source = esc(SOURCE_NAMES[m.kind] ? t(SOURCE_NAMES[m.kind]) : t("an older version"));
+    const head = m.projects ? t("Import {games} from {source}", { games: esc(games), source }) : t("Import your data from {source}", { source });
+    return `<div class="note info migrate"><b>${head}</b>
+      <span>${t("Found {what} in {source} ({dir}). Games, version history, logs and look settings are copied here; the old data is left untouched.", { what: esc(what), source, dir: `<code>${esc(m.dir)}</code>` })}</span>
+      <div class="row" style="margin-top:8px"><button class="btn small primary" data-import="${esc(m.kind)}">${t("Import")}</button><button class="btn small ghost" data-skip="${esc(m.kind)}">${t("Not now")}</button></div></div>`;
   }).join("");
 }
 
 function welcomeView() {
   const s = steam || {};
-  const core = !steam ? `<span class="help">Checking…</span>`
+  const core = !steam ? `<span class="help">${t("Checking…")}</span>`
     : steam.username && steam.steamcmdFound ? `<span class="done">${esc(s.username)} ✓</span>`
-    : `<button class="btn small" data-act="core">Open Steam Core</button>`;
+    : `<button class="btn small" data-act="core">${t("Open Steam Core")}</button>`;
   return `<div class="welcome">
-    <h1>Let's get ready to upload to Steam</h1>
-    <p>Three steps. After that every upload is one click and every version is on record.</p>
+    <h1>${t("Let's get ready to upload to Steam")}</h1>
+    <p>${t("Three steps. After that every upload is one click and every version is on record.")}</p>
     ${migrationCard()}
     <ul class="steps">
-      <li><span>1. Set up Steam Core (Steam username and steamcmd)</span>${core}</li>
-      <li><span>2. Sign in to Steam once</span><button class="btn small" data-act="login" ${steamReady() ? "" : "disabled"}>Steam login</button></li>
-      <li><span>3. Add your game (App ID, Depot ID, build folder)</span><button class="btn small primary" data-act="add">Add game</button></li>
+      <li><span>${t("1. Set up Steam Core (Steam username and steamcmd)")}</span>${core}</li>
+      <li><span>${t("2. Sign in to Steam once")}</span><button class="btn small" data-act="login" ${steamReady() ? "" : "disabled"}>${t("Steam login")}</button></li>
+      <li><span>${t("3. Add your game (App ID, Depot ID, build folder)")}</span><button class="btn small primary" data-act="add">${t("Add game")}</button></li>
     </ul>
   </div>`;
 }
@@ -272,22 +298,22 @@ function bindWelcome() {
 function afterImport(r) {
   S = r.state;
   migration = [];
-  toast(`Imported ${plural(r.projects, "game")} and ${nEntries(r.entries)}.`);
+  toast(t("Imported {games} and {entries}.", { games: tn(r.projects, "game"), entries: tn(r.entries, "entry") }));
   render();
   loadScan();
 }
 
 async function importSource(kind, btn) {
-  if (btn) { btn.disabled = true; btn.textContent = "Importing…"; }
+  if (btn) { btn.disabled = true; btn.textContent = t("Importing…"); }
   try { afterImport(await call("importSource", { kind })); }
   catch (e) {
     toast(e.message, 7000);
-    if (btn) { btn.disabled = false; btn.textContent = "Import"; }
+    if (btn) { btn.disabled = false; btn.textContent = t("Import"); }
   }
 }
 
 async function importFolder() {
-  const r = await call("pickFolder", { title: "Choose an old data folder (with config.json)" });
+  const r = await call("pickFolder", { title: t("Choose an old data folder (with config.json)") });
   if (!r.path) return;
   try { afterImport(await call("importFolder", { dir: r.path })); }
   catch (e) { toast(e.message, 7000); }
@@ -297,7 +323,7 @@ function scanLine(p) {
   const sc = scans[p.id];
   if (!sc) return "";
   const missing = sc.depots.filter((d) => !d.exists);
-  if (missing.length) return `<span style="color:var(--bad)">Folder not found: depot ${esc(missing.map((d) => d.id).join(", "))}</span>`;
+  if (missing.length) return `<span style="color:var(--bad)">${t("Folder not found: depot {ids}", { ids: esc(missing.map((d) => d.id).join(", ")) })}</span>`;
   const files = sc.depots.reduce((a, d) => a + d.files, 0);
   const bytes = sc.depots.reduce((a, d) => a + d.bytes, 0);
   const more = sc.depots.some((d) => d.partial) ? "+" : "";
@@ -307,48 +333,48 @@ function scanLine(p) {
 function projectView(p) {
   const d = draftFor(p);
   const branches = p.branches || [];
-  const opts = [`<option value="">Upload only, don't set live</option>`]
-    .concat(branches.map((b) => `<option value="${esc(b)}" ${d.branch === b ? "selected" : ""}>Set live on ${esc(b)}</option>`)).join("");
+  const opts = [`<option value="">${t("Upload only, don't set live")}</option>`]
+    .concat(branches.map((b) => `<option value="${esc(b)}" ${d.branch === b ? "selected" : ""}>${t("Set live on {branch}", { branch: esc(b) })}</option>`)).join("");
   const sg = suggestionFor(p);
-  const chips = sg.options.map((o) => `<button class="chip ${o.version === sg.pick ? "pick" : ""}" data-v="${esc(o.version)}">${KIND[o.kind] ? `<small>${esc(KIND[o.kind])}</small>` : ""}${esc(o.version)}</button>`).join("");
-  const fill = sg.commits.length ? `<button class="linkbtn" id="fillNotes">Fill from the last ${plural(sg.commits.length, "commit")}</button>` : "";
+  const chips = sg.options.map((o) => `<button class="chip ${o.version === sg.pick ? "pick" : ""}" data-v="${esc(o.version)}">${KIND[o.kind] ? `<small>${esc(t(KIND[o.kind]))}</small>` : ""}${esc(o.version)}</button>`).join("");
+  const fill = sg.commits.length ? `<button class="linkbtn" id="fillNotes">${t("Fill from the last {commits}", { commits: tn(sg.commits.length, "commit") })}</button>` : "";
   const setup = steam && !steamReady()
-    ? `<div class="note warn">${esc(steam.error || (!steam.steamcmdFound ? "steamcmd was not found." : "No Steam username is set."))} <button class="btn small" data-act="core">Open Steam Core settings</button></div>`
+    ? `<div class="note warn">${esc(tMsg(steam.error) || (!steam.steamcmdFound ? t("steamcmd was not found.") : t("No Steam username is set.")))} <button class="btn small" data-act="core">${t("Open Steam Core settings")}</button></div>`
     : "";
   return `<div class="wrap">
     <div class="head">
       <div>
         <h1>${esc(p.name)}</h1>
-        <div class="meta"><span>App ID <code>${esc(p.appId)}</code></span><span>${plural(p.depots.length, "depot")}</span><span id="scanLine" style="display:contents">${scanLine(p)}</span></div>
+        <div class="meta"><span>App ID <code>${esc(p.appId)}</code></span><span>${tn(p.depots.length, "depot")}</span><span id="scanLine" style="display:contents">${scanLine(p)}</span></div>
       </div>
       <div class="actions">
-        <button class="btn ghost" id="openFolder" title="Open the build folder in Explorer">Open folder</button>
-        <a class="btn ghost" href="https://partner.steamgames.com/apps/builds/${esc(p.appId)}" target="_blank" rel="noopener">Open in Steamworks ↗</a>
-        <button class="btn" id="editBtn">Edit</button>
+        <button class="btn ghost" id="openFolder" title="${esc(t("Open the build folder in Explorer"))}">${t("Open folder")}</button>
+        <a class="btn ghost" href="https://partner.steamgames.com/apps/builds/${esc(p.appId)}" target="_blank" rel="noopener">${t("Open in Steamworks ↗")}</a>
+        <button class="btn" id="editBtn">${t("Edit")}</button>
       </div>
     </div>
 
     <section class="card">
-      <h2>New upload</h2>
+      <h2>${t("New upload")}</h2>
       <div class="card-body">
         ${setup}
         <div class="grid">
-          <label class="f">Version
+          <label class="f">${t("Version")}
             <input type="text" id="fVersion" value="${esc(d.version)}" placeholder="1.0.0" spellcheck="false">
             <span class="chips">${chips}</span>
-            <span class="help">${esc(sg.reason)}</span>
+            <span class="help">${esc(tMsg(sg.reason))}</span>
           </label>
-          <label class="f">After uploading
+          <label class="f">${t("After uploading")}
             <select id="fBranch" ${d.preview ? "disabled" : ""}>${opts}</select>
-            <span class="help">Steam only lets you change the <b>default</b> branch players get in the Steamworks dashboard.</span>
+            <span class="help">${t("Steam only lets you change the <b>default</b> branch players get in the Steamworks dashboard.")}</span>
           </label>
-          <label class="f full"><span class="row" style="justify-content:space-between"><span>What changed in this version?</span>${fill}</span>
-            <textarea id="fNotes" placeholder="The first line becomes the build description in Steamworks">${esc(d.notes)}</textarea>
+          <label class="f full"><span class="row" style="justify-content:space-between"><span>${t("What changed in this version?")}</span>${fill}</span>
+            <textarea id="fNotes" placeholder="${esc(t("The first line becomes the build description in Steamworks"))}">${esc(d.notes)}</textarea>
           </label>
         </div>
         <div class="foot">
-          <label class="check"><input type="checkbox" id="fPreview" ${d.preview ? "checked" : ""}> Preview: nothing is uploaded, the build is only checked</label>
-          <button class="btn primary" id="uploadBtn" ${S.running ? "disabled" : ""}>${d.preview ? "Run preview" : "Upload to Steam"}</button>
+          <label class="check"><input type="checkbox" id="fPreview" ${d.preview ? "checked" : ""}> ${t("Preview: nothing is uploaded, the build is only checked")}</label>
+          <button class="btn primary" id="uploadBtn" ${S.running ? "disabled" : ""}>${d.preview ? t("Run preview") : t("Upload to Steam")}</button>
         </div>
         <div class="err" id="uploadErr"></div>
       </div>
@@ -356,34 +382,129 @@ function projectView(p) {
     </section>
 
     <section class="card">
-      <h2>Version history</h2>
-      ${S.history.some((e) => e.projectId === p.id) ? `<div class="filter"><input type="text" id="hFilter" placeholder="Search version, notes or BuildID" value="${esc(filters[p.id] || "")}" spellcheck="false"></div>` : ""}
+      <h2>${t("Version history")}</h2>
+      <div id="steamLive"></div>
+      ${S.history.some((e) => e.projectId === p.id) ? `<div class="filter"><input type="text" id="hFilter" placeholder="${esc(t("Search version, notes or BuildID"))}" value="${esc(filters[p.id] || "")}" spellcheck="false"></div>` : ""}
       <div id="historyBox">${historyView(p)}</div>
     </section>
   </div>`;
 }
 
 function statusBadge(e) {
-  if (e.status === "running") return `<span class="badge live">Running</span>`;
-  if (e.status === "success") return e.preview ? `<span class="badge">Preview OK</span>` : `<span class="badge ok">Uploaded</span>`;
-  if (e.status === "cancelled") return `<span class="badge warn">Cancelled</span>`;
-  if (e.status === "interrupted") return `<span class="badge warn">Interrupted</span>`;
-  return `<span class="badge bad">Failed</span>`;
+  if (e.status === "running") return `<span class="badge live">${t("Running")}</span>`;
+  if (e.status === "success") return e.preview ? `<span class="badge">${t("Preview OK")}</span>` : `<span class="badge ok">${t("Uploaded")}</span>`;
+  if (e.status === "cancelled") return `<span class="badge warn">${t("Cancelled")}</span>`;
+  if (e.status === "interrupted") return `<span class="badge warn">${t("Interrupted")}</span>`;
+  return `<span class="badge bad">${t("Failed")}</span>`;
 }
 
-// entryId -> branches it is live on (project.live, kept by the backend).
+// Steam calls the default branch "public".
+const branchName = (name) => (name === "public" ? "default" : name);
+
+/**
+ * entryId -> [{ branch, confirmed }]: where each build is live.
+ * confirmed: Steam said so (project.steamLive). Branches Steam didn't report (password-protected
+ * ones, without a publisher key) fall back to this tool's own record (project.live), unconfirmed.
+ */
 function liveMap(p) {
   const m = {};
-  for (const [branch, l] of Object.entries(p.live || {})) (m[l.entryId] = m[l.entryId] || []).push(branch);
+  const add = (id, branch, confirmed) => { if (id) (m[id] = m[id] || []).push({ branch, confirmed }); };
+  const sl = p.steamLive && p.steamLive.fetchedAt ? p.steamLive : null;
+  const reported = new Set();
+  if (sl) {
+    for (const [name, b] of Object.entries(sl.branches || {})) {
+      reported.add(branchName(name));
+      const e = S.history.find((x) => x.projectId === p.id && x.buildId === b.buildId && x.status === "success" && !x.preview);
+      if (e) add(e.id, branchName(name), true);
+    }
+  }
+  const complete = sl && sl.source === "webapi"; // the Web API lists every branch
+  for (const [branch, l] of Object.entries(p.live || {})) {
+    if (reported.has(branch) || complete) continue;
+    add(l.entryId, branch, false);
+  }
   return m;
 }
 
-const LIVE_TITLE = "The build this tool last set live on this branch (at upload, or marked after a rollback)";
+function liveBadge(l) {
+  return l.confirmed
+    ? `<span class="badge live" title="${esc(t("Live on Steam right now"))}">${esc(l.branch)} · live</span>`
+    : `<span class="badge live unconfirmed" title="${esc(t("Not confirmed by Steam: steamcmd can't see password-protected branches. Add a publisher Web API key in Steam Core to check them."))}">${esc(l.branch)} · live?</span>`;
+}
+
 function branchBadges(e, live) {
   const on = live[e.id] || [];
-  const out = on.map((b) => `<span class="badge live" title="${LIVE_TITLE}">${esc(b)} · live</span>`);
-  if (e.branch && !on.includes(e.branch)) out.push(`<span class="badge">${esc(e.branch)}</span>`);
+  const out = on.map(liveBadge);
+  if (e.branch && !on.some((l) => l.branch === e.branch)) out.push(`<span class="badge">${esc(e.branch)}</span>`);
   return out.join(" ");
+}
+
+// ---- what is live on Steam ------------------------------------------------------
+const syncing = {};   // projectId -> true while checking Steam
+const LIVE_MAX_AGE = 5 * 60; // seconds: check again when the game is opened after this long
+
+function steamLiveLine(p) {
+  const sl = p.steamLive;
+  const busy = syncing[p.id];
+  const refresh = `<button class="btn small ghost" id="slRefresh" ${busy || S.running ? "disabled" : ""}>${busy ? esc(t("Checking…")) : esc(t("Check again"))}</button>`;
+  if (!sl || (!sl.fetchedAt && !sl.error)) {
+    return `<div class="sl"><span class="sub">${busy ? esc(t("Checking what is live on Steam…")) : esc(t("Not checked on Steam yet."))}</span>${refresh}</div>`;
+  }
+  const parts = [];
+  for (const [name, b] of Object.entries(sl.branches || {})) {
+    const e = S.history.find((x) => x.projectId === p.id && x.buildId === b.buildId && x.status === "success" && !x.preview);
+    parts.push(`<span class="sl-b"><b>${esc(branchName(name))}</b> ${e ? `v${esc(e.version)}` : esc(t("build {id} (not in this history)", { id: b.buildId }))}</span>`);
+  }
+  const when = sl.fetchedAt ? fmtAgo(sl.fetchedAt * 1000) : "";
+  let note = "";
+  if (sl.privateHidden) note = `<div class="help">${esc(t("Password-protected branches (like develop) are hidden from steamcmd. Add a publisher Web API key in Steam Core to see them; until then their live badge shows what this tool recorded, marked “live?”."))} <button class="btn small ghost" data-act="core">${esc(t("Open Steam Core"))}</button></div>`;
+  const err = sl.error ? `<div class="err" style="margin:4px 0 0">${esc(tMsg(sl.error))}${sl.needsLogin ? ` <button class="btn small" data-login>${esc(t("Steam login"))}</button>` : ""}</div>` : "";
+  return `<div class="sl">
+    <span class="sl-title">${esc(t("Live on Steam"))}</span>
+    <span class="sl-list">${parts.join("") || `<span class="sub">${esc(t("no branch reported"))}</span>`}</span>
+    <span class="sub">${when ? esc(t("checked {when}", { when })) + (sl.source === "webapi" ? "" : " · steamcmd") : ""}</span>
+    ${refresh}
+  </div>${note}${err}`;
+}
+
+function drawSteamLive(p) {
+  const el = $("steamLive");
+  if (!el || !project() || project().id !== p.id) return;
+  el.innerHTML = steamLiveLine(p);
+  if ($("slRefresh")) $("slRefresh").onclick = () => syncLive(p.id);
+  $$("[data-act=core]", el).forEach((b) => { b.onclick = openSteamCore; });
+  $$("[data-login]", el).forEach((b) => { b.onclick = steamLogin; });
+}
+
+async function syncLive(pid) {
+  if (syncing[pid] || S.running) return;
+  syncing[pid] = true;
+  const p0 = S.projects.find((x) => x.id === pid);
+  if (p0) drawSteamLive(p0);
+  try { await call("syncLive", { projectId: pid }); }
+  catch (e) { toast(e.message); }
+  finally {
+    delete syncing[pid];
+    const p = S.projects.find((x) => x.id === pid);
+    if (p) drawSteamLive(p);
+  }
+}
+
+function autoSyncLive(p) {
+  const sl = p.steamLive;
+  const age = sl && (sl.fetchedAt || sl.errorAt) ? Date.now() / 1000 - (sl.fetchedAt || sl.errorAt) : Infinity;
+  if (age > LIVE_MAX_AGE && !S.running && !syncing[p.id]) syncLive(p.id);
+}
+
+function onSteamLive(info) {
+  const p = S && S.projects.find((x) => x.id === info.projectId);
+  if (!p) return;
+  p.steamLive = info.steamLive;
+  if (view === "project" && project() && project().id === p.id) {
+    drawSteamLive(p);
+    if ($("historyBox")) { $("historyBox").innerHTML = historyView(p); bindHistory(p); }
+  }
+  if (ent && !$("overlay").hidden) drawEntry();
 }
 
 function historyRows(p) {
@@ -394,32 +515,32 @@ function historyRows(p) {
 
 function historyView(p) {
   const all = S.history.filter((e) => e.projectId === p.id);
-  if (!all.length) return `<div class="empty">No uploads yet. After the first upload every version is listed here.</div>`;
+  if (!all.length) return `<div class="empty">${t("No uploads yet. After the first upload every version is listed here.")}</div>`;
   const live = liveMap(p); // the "live" badge does not depend on the search
   const rows = historyRows(p);
-  if (!rows.length) return `<div class="empty">No entries match the search.</div>`;
+  if (!rows.length) return `<div class="empty">${t("No entries match the search.")}</div>`;
   const body = rows.map((e) => {
     const branch = branchBadges(e, live) || `<span class="sub">—</span>`;
-    const sub = [e.notes ? esc(e.notes.split("\n")[0]) : "", e.commit ? `git <code>${esc(e.commit)}</code>` : "", e.agent ? `by AI (${esc(e.agent)})` : "", e.by ? `via ${esc(e.by)}` : ""].filter(Boolean).join(" · ");
-    const diff = e.summary ? `<div class="sub">${esc(e.summary)}</div>` : "";
-    const fail = e.status === "failed" && e.hint ? `<div class="sub" style="color:var(--bad)">${esc(e.hint)}</div>` : "";
-    return `<tr class="click" data-open="${esc(e.id)}" title="Show details">
+    const sub = [e.notes ? esc(e.notes.split("\n")[0]) : "", e.commit ? `git <code>${esc(e.commit)}</code>` : "", e.agent ? t("by AI ({agent})", { agent: esc(e.agent) }) : "", e.by ? t("via {by}", { by: esc(e.by) }) : ""].filter(Boolean).join(" · ");
+    const diff = e.summary ? `<div class="sub">${esc(tMsg(e.summary))}</div>` : "";
+    const fail = e.status === "failed" && e.hint ? `<div class="sub" style="color:var(--bad)">${esc(tMsg(e.hint))}</div>` : "";
+    return `<tr class="click" data-open="${esc(e.id)}" title="${esc(t("Show details"))}">
       <td class="ver">v${esc(e.version)}</td>
       <td>${statusBadge(e)}${sub ? `<div class="sub">${sub}</div>` : ""}${diff}${fail}</td>
       <td>${branch}</td>
       <td class="num">${e.buildId ? esc(e.buildId) : `<span class="sub">—</span>`}</td>
       <td class="num">${fmtBytes(e.bytes)}<div class="sub">${nFiles(e.files)}</div></td>
       <td class="num">${fmtDate(e.startedAt)}<div class="sub">${e.status === "running" ? "" : fmtDuration(e.duration)}</div></td>
-      <td class="tools">${e.status === "running" ? "" : `<button class="btn small ghost" data-log="${esc(e.id)}">Log</button> <button class="btn small ghost danger" data-del="${esc(e.id)}">Delete</button>`}</td>
+      <td class="tools">${e.status === "running" ? "" : `<button class="btn small ghost" data-log="${esc(e.id)}">${t("Log")}</button> <button class="btn small ghost danger" data-del="${esc(e.id)}">${t("Delete")}</button>`}</td>
     </tr>`;
   }).join("");
   return `<div class="table-wrap"><table>
-    <thead><tr><th>Version</th><th>Status</th><th>Branch</th><th>BuildID</th><th>Size</th><th>Date</th><th></th></tr></thead>
+    <thead><tr><th>${t("Version")}</th><th>${t("Status")}</th><th>${t("Branch")}</th><th lang="en">BuildID</th><th>${t("Size")}</th><th>${t("Date")}</th><th></th></tr></thead>
     <tbody>${body}</tbody></table></div>`;
 }
 
 function confirmDelete(id) {
-  confirmBox("Delete this entry from the history?", "The build on Steam is not touched; only this record is removed.", "Delete entry", async () => { S = await call("deleteEntry", { id }); render(); });
+  confirmBox(t("Delete this entry from the history?"), t("The build on Steam is not touched; only this record is removed."), t("Delete entry"), async () => { S = await call("deleteEntry", { id }); render(); });
 }
 
 function bindHistory(p) {
@@ -455,7 +576,7 @@ function metaRow(label, value) {
 }
 
 function fmtLive(l) {
-  return `${esc(l.branch)} · ${fmtDate(l.at)}${l.how === "manual" ? " (marked here after a rollback)" : " (at upload)"}`;
+  return `${esc(l.branch)} · ${fmtDate(l.at)} ${l.how === "manual" ? t("(marked here after a rollback)") : t("(at upload)")}`;
 }
 
 function drawEntry() {
@@ -467,20 +588,20 @@ function drawEntry() {
   const running = e.status === "running";
   const canRollback = e.status === "success" && !e.preview && !!e.buildId;
   const liveNow = live[e.id] || [];
-  const by = [e.agent ? `AI (${esc(e.agent)})` : "", e.by ? `via ${esc(e.by)}` : ""].filter(Boolean).join(" · ");
-  const branchText = e.preview ? "Preview, nothing was set live"
-    : e.branch ? `Set live on <b>${esc(e.branch)}</b> at upload` : "Uploaded only, not set live";
+  const by = [e.agent ? t("AI ({agent})", { agent: esc(e.agent) }) : "", e.by ? t("via {by}", { by: esc(e.by) }) : ""].filter(Boolean).join(" · ");
+  const branchText = e.preview ? t("Preview, nothing was set live")
+    : e.branch ? t("Set live on <b>{branch}</b> at upload", { branch: esc(e.branch) }) : t("Uploaded only, not set live");
   const meta = [
-    metaRow("BuildID", e.buildId ? `<code>${esc(e.buildId)}</code> <button class="btn small ghost" id="eCopy">Copy</button>` : ""),
-    metaRow("Uploaded", `${fmtDate(e.startedAt)}${running ? "" : ` · took ${fmtDuration(e.duration)}`}`),
-    metaRow("Branch", branchText),
-    metaRow("Live now", liveNow.length ? liveNow.map((b) => `<span class="badge live">${esc(b)} · live</span>`).join(" ") : ""),
-    metaRow("Size", `${fmtBytes(e.bytes)} · ${nFiles(e.files)}`),
-    metaRow("Changes", e.summary ? esc(e.summary) : ""),
+    metaRow("BuildID", e.buildId ? `<code>${esc(e.buildId)}</code> <button class="btn small ghost" id="eCopy">${t("Copy")}</button>` : ""),
+    metaRow(t("Uploaded"), `${fmtDate(e.startedAt)}${running ? "" : " · " + t("took {time}", { time: fmtDuration(e.duration) })}`),
+    metaRow(t("Branch"), branchText),
+    metaRow(t("Live now"), liveNow.length ? liveNow.map(liveBadge).join(" ") : ""),
+    metaRow(t("Size"), `${fmtBytes(e.bytes)} · ${nFiles(e.files)}`),
+    metaRow(t("Changes"), e.summary ? esc(tMsg(e.summary)) : ""),
     metaRow("Git", e.commit ? `<code>${esc(e.commit)}</code>` : ""),
-    metaRow("Started by", by),
-    metaRow("On Steam", e.desc ? `<span class="sub">${esc(e.desc)}</span>` : ""),
-    metaRow("Error", e.status === "failed" && e.hint ? `<span style="color:var(--bad)">${esc(e.hint)}</span>` : ""),
+    metaRow(t("Started by"), by),
+    metaRow(t("On Steam"), e.desc ? `<span class="sub">${esc(e.desc)}</span>` : ""),
+    metaRow(t("Error"), e.status === "failed" && e.hint ? `<span style="color:var(--bad)">${esc(tMsg(e.hint))}</span>` : ""),
   ].join("");
   const liveLog = (e.liveLog || []).slice().reverse();
   const dirty = ent.notes.trim() !== (e.notes || "");
@@ -488,21 +609,21 @@ function drawEntry() {
   let rollback = "";
   if (canRollback) {
     if (!ent.rbOpen) {
-      rollback = `<div class="rb"><div><b>Roll back to this build</b><div class="help">Players on a branch get v${esc(e.version)} again. Nothing is uploaded.</div></div>
-        <button class="btn" id="rbStart">Roll back…</button></div>`;
+      rollback = `<div class="rb"><div><b>${t("Roll back to this build")}</b><div class="help">${t("Players on a branch get v{version} again. Nothing is uploaded.", { version: esc(e.version) })}</div></div>
+        <button class="btn" id="rbStart">${t("Roll back…")}</button></div>`;
     } else {
       const rb = ent.rb;
       const branches = rb ? rb.branches : [];
-      const pick = branches.map((b) => `<option value="${esc(b)}" ${b === (e.branch || "") ? "selected" : ""}>${esc(b)}${b === "default" ? " (what players get)" : ""}</option>`).join("");
+      const pick = branches.map((b) => `<option value="${esc(b)}" ${b === (e.branch || "") ? "selected" : ""}>${esc(b)}${b === "default" ? " " + t("(what players get)") : ""}</option>`).join("");
       rollback = `<div class="rb open">
-        <b>Roll back to v${esc(e.version)}</b>
+        <b>${t("Roll back to v{version}", { version: esc(e.version) })}</b>
         <ol class="rbsteps">
-          <li>Steam only lets you set an older build live in Steamworks.
-            <button class="btn small primary" id="rbOpen" ${rb ? "" : "disabled"}>Copy BuildID &amp; open Steamworks</button></li>
-          <li>On the <b>Builds</b> page find BuildID <code>${esc(e.buildId)}</code>, choose the branch and click <b>Set build live now</b>.
-            <div class="help">The <b>default</b> branch of a released game also needs a confirmation in the Steam Mobile app.</div></li>
-          <li>Then record it here so the <b>live</b> badge stays right:
-            <span class="row"><select id="rbBranch">${pick}</select><button class="btn small" id="rbMark" ${rb ? "" : "disabled"}>Mark as live</button></span></li>
+          <li>${t("Steam only lets you set an older build live in Steamworks.")}
+            <button class="btn small primary" id="rbOpen" ${rb ? "" : "disabled"}>${t("Copy BuildID &amp; open Steamworks")}</button></li>
+          <li>${t("On the <b>Builds</b> page find BuildID {buildId}, choose the branch and click <b>Set build live now</b>.", { buildId: `<code>${esc(e.buildId)}</code>` })}
+            <div class="help">${t("The <b>default</b> branch of a released game also needs a confirmation in the Steam Mobile app.")}</div></li>
+          <li>${t("Then record it here so the <b>live</b> badge stays right:")}
+            <span class="row"><select id="rbBranch">${pick}</select><button class="btn small" id="rbMark" ${rb ? "" : "disabled"}>${t("Mark as live")}</button></span></li>
         </ol>
         <div class="err" id="rbErr"></div>
       </div>`;
@@ -513,29 +634,29 @@ function drawEntry() {
     <div class="entry-head">
       <h2>v${esc(e.version)} ${statusBadge(e)}</h2>
       <span class="row">
-        <button class="btn small ghost" id="ePrev" ${prev ? "" : "disabled"} title="Newer (←)">‹</button>
-        <button class="btn small ghost" id="eNext" ${next ? "" : "disabled"} title="Older (→)">›</button>
-        <button class="btn small ghost" data-close title="Close (Esc)">✕</button>
+        <button class="btn small ghost" id="ePrev" ${prev ? "" : "disabled"} title="${esc(t("Newer (←)"))}">‹</button>
+        <button class="btn small ghost" id="eNext" ${next ? "" : "disabled"} title="${esc(t("Older (→)"))}">›</button>
+        <button class="btn small ghost" data-close title="${esc(t("Close (Esc)"))}">✕</button>
       </span>
     </div>
     <div class="sub-line">${esc(e.projectName || (p && p.name) || "")} · App ${esc(e.appId || (p && p.appId) || "")}</div>
     <div class="emeta">${meta}</div>
-    <label class="f full">Notes
-      <textarea id="eNotes" rows="5" placeholder="What changed in this version? Add notes any time.">${esc(ent.notes)}</textarea>
-      <span class="help">${e.notesEditedAt ? `Edited ${fmtDate(e.notesEditedAt)}. ` : ""}Notes are kept here; the build description on Steam stays as it was uploaded.</span>
+    <label class="f full">${t("Notes")}
+      <textarea id="eNotes" rows="5" placeholder="${esc(t("What changed in this version? Add notes any time."))}">${esc(ent.notes)}</textarea>
+      <span class="help">${e.notesEditedAt ? t("Edited {date}.", { date: fmtDate(e.notesEditedAt) }) + " " : ""}${t("Notes are kept here; the build description on Steam stays as it was uploaded.")}</span>
     </label>
-    ${liveLog.length ? `<div class="live-log"><div class="k">Live history</div>${liveLog.map((l) => `<div class="sub">${fmtLive(l)}</div>`).join("")}</div>` : ""}
+    ${liveLog.length ? `<div class="live-log"><div class="k">${t("Live history")}</div>${liveLog.map((l) => `<div class="sub">${fmtLive(l)}</div>`).join("")}</div>` : ""}
     ${rollback}
     <div class="foot">
-      <span class="row">${running ? "" : `<button class="btn small ghost" id="eLog">Log</button><button class="btn small ghost danger" id="eDel">Delete</button>`}</span>
-      <span class="row"><span class="help" id="eSaved"></span><button class="btn primary" id="eSave" ${dirty ? "" : "disabled"}>Save notes</button></span>
+      <span class="row">${running ? "" : `<button class="btn small ghost" id="eLog">${t("Log")}</button><button class="btn small ghost danger" id="eDel">${t("Delete")}</button>`}</span>
+      <span class="row"><span class="help" id="eSaved"></span><button class="btn primary" id="eSave" ${dirty ? "" : "disabled"}>${t("Save notes")}</button></span>
     </div>
   </div>`, { wide: true, onClose: saveEntryNotes });
 
   const notes = $("eNotes");
   notes.oninput = () => { ent.notes = notes.value; $("eSave").disabled = notes.value.trim() === (e.notes || ""); $("eSaved").textContent = ""; };
   $("eSave").onclick = async () => { await saveEntryNotes(); };
-  if ($("eCopy")) $("eCopy").onclick = () => copyText(e.buildId, "BuildID copied.");
+  if ($("eCopy")) $("eCopy").onclick = () => copyText(e.buildId, t("BuildID copied."));
   if ($("ePrev")) $("ePrev").onclick = () => moveEntry(prev);
   if ($("eNext")) $("eNext").onclick = () => moveEntry(next);
   if ($("eLog")) $("eLog").onclick = async () => { await saveEntryNotes(); ent = null; openLog(e.id); };
@@ -546,7 +667,7 @@ function drawEntry() {
     drawEntry();
   };
   if ($("rbOpen")) $("rbOpen").onclick = async () => {
-    await copyText(ent.rb.buildId, `BuildID ${ent.rb.buildId} copied. Paste it into the search on the Builds page.`);
+    await copyText(ent.rb.buildId, t("BuildID {buildId} copied. Paste it into the search on the Builds page.", { buildId: ent.rb.buildId }));
     call("openExternal", { url: ent.rb.url });
   };
   if ($("rbMark")) $("rbMark").onclick = async () => {
@@ -556,7 +677,8 @@ function drawEntry() {
       ent.rbOpen = false;
       render();
       drawEntry();
-      toast(`v${e.version} marked as live on ${branch}.`);
+      syncLive(e.projectId); // confirm it with Steam
+      toast(t("v{version} marked as live on {branch}.", { version: e.version, branch }));
     } catch (err) { $("rbErr").textContent = err.message; }
   };
 }
@@ -568,8 +690,8 @@ async function saveEntryNotes() {
   ent.saving = true;
   try {
     S = await call("updateNotes", { id: e.id, notes: ent.notes });
-    if ($("eSaved")) { $("eSaved").textContent = "Saved"; $("eSave").disabled = true; }
-    else toast("Notes saved.");
+    if ($("eSaved")) { $("eSaved").textContent = t("Saved"); $("eSave").disabled = true; }
+    else toast(t("Notes saved."));
     if (view === "project" && $("historyBox")) { const p = project(); if (p) { $("historyBox").innerHTML = historyView(p); bindHistory(p); } }
   } catch (err) { toast(err.message); }
   finally { if (ent) ent.saving = false; }
@@ -584,12 +706,12 @@ async function moveEntry(target) {
 async function copyText(text, done) {
   try { await navigator.clipboard.writeText(text); }
   catch {
-    const t = document.createElement("textarea");
-    t.value = text;
-    document.body.appendChild(t);
-    t.select();
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
     try { document.execCommand("copy"); } catch { /* nothing else to try */ }
-    t.remove();
+    ta.remove();
   }
   if (done) toast(done);
 }
@@ -612,6 +734,8 @@ function bindProject(p) {
   $("uploadBtn").onclick = () => startUpload(p);
   if ($("hFilter")) $("hFilter").oninput = (e) => { filters[p.id] = e.target.value; $("historyBox").innerHTML = historyView(p); bindHistory(p); };
   bindHistory(p);
+  drawSteamLive(p);
+  autoSyncLive(p);
   drawRun();
 }
 
@@ -706,12 +830,17 @@ async function onFinished(entry) {
 }
 
 function resultNote() {
-  if (job.status === "success") return `<div class="note ok">${job.preview ? "The preview finished without problems. Nothing was uploaded." : "v" + esc(job.version) + " was uploaded to Steam" + (job.buildId ? " (BuildID " + esc(job.buildId) + ")." : ".")}</div>`;
-  if (job.status === "cancelled") return `<div class="note warn">The upload was cancelled.</div>`;
-  return `<div class="note bad">${esc(job.hint || "The upload failed.")}${job.needsLogin ? ` <button class="btn small" data-login>Steam login</button>` : ""}</div>`;
+  if (job.status === "success") {
+    const text = job.preview ? t("The preview finished without problems. Nothing was uploaded.")
+      : job.buildId ? t("v{version} was uploaded to Steam (BuildID {buildId}).", { version: esc(job.version), buildId: esc(job.buildId) })
+      : t("v{version} was uploaded to Steam.", { version: esc(job.version) });
+    return `<div class="note ok">${text}</div>`;
+  }
+  if (job.status === "cancelled") return `<div class="note warn">${t("The upload was cancelled.")}</div>`;
+  return `<div class="note bad">${esc(tMsg(job.hint) || t("The upload failed."))}${job.needsLogin ? ` <button class="btn small" data-login>${t("Steam login")}</button>` : ""}</div>`;
 }
 
-const WAIT = "Starting steamcmd… The first run can take a few minutes while it updates itself.";
+const WAIT = () => t("Starting steamcmd… The first run can take a few minutes while it updates itself.");
 
 // Full-screen upload screen. A percentage is only shown when steamcmd reports one.
 function drawLoader() {
@@ -721,8 +850,8 @@ function drawLoader() {
   const sc = scans[job.projectId];
   const size = sc ? fmtBytes(sc.depots.reduce((a, d) => a + d.bytes, 0)) : "";
   const running = job.status === "running";
-  const stages = STAGES.map((label, i) => ({ label, i })).filter((s) => !(job.preview && s.i === 3));
-  if (job.preview) stages[2].label = "Checking files";
+  const stages = STAGES.map((label, i) => ({ label: t(label), i })).filter((s) => !(job.preview && s.i === 3));
+  if (job.preview) stages[2].label = t("Checking files");
   const list = stages.map((s) => {
     const done = !running ? job.status === "success" : s.i < job.stage;
     const now = running && s.i === job.stage;
@@ -731,20 +860,20 @@ function drawLoader() {
   let ring, title, bar, actions, note = "";
   if (running) {
     ring = `<div class="ring"></div>`;
-    title = job.preview ? "Running preview" : "Uploading v" + esc(job.version) + " to Steam";
+    title = job.preview ? t("Running preview") : t("Uploading v{version} to Steam", { version: esc(job.version) });
     const detail = phaseDetail(job);
     bar = (job.overall != null && job.stage >= 1
       ? `<div class="bar big"><i style="width:${Math.max(2, Math.min(100, job.overall))}%"></i></div>`
       : `<div class="bar big indet"><i></i></div>`)
       + `<div class="eta"><b>${job.overall != null && job.stage >= 1 ? job.overall + "%" : ""}</b><span>${esc(etaText(job))}</span></div>`
       + (detail ? `<div class="help eta-detail">${esc(detail)}</div>` : "");
-    actions = `<button class="btn" id="ldHide">Continue in background</button><button class="btn danger" id="ldCancel">Cancel</button>`;
+    actions = `<button class="btn" id="ldHide">${t("Continue in background")}</button><button class="btn danger" id="ldCancel">${t("Cancel")}</button>`;
   } else {
     const kind = job.status === "success" ? "ok" : job.status === "cancelled" ? "warn" : "bad";
     ring = `<div class="ring ${kind}">${kind === "ok" ? "✓" : kind === "warn" ? "–" : "!"}</div>`;
-    title = job.status === "success" ? (job.preview ? "Preview finished" : "v" + esc(job.version) + " uploaded") : job.status === "cancelled" ? "Cancelled" : "Upload failed";
+    title = job.status === "success" ? (job.preview ? t("Preview finished") : t("v{version} uploaded", { version: esc(job.version) })) : job.status === "cancelled" ? t("Cancelled") : t("Upload failed");
     bar = `<div class="bar"><i style="width:${job.status === "success" ? 100 : 0}%"></i></div>`;
-    actions = `<button class="btn primary" id="ldHide">Close</button>`;
+    actions = `<button class="btn primary" id="ldHide">${t("Close")}</button>`;
     note = resultNote();
   }
   const log = $("ldLog");
@@ -755,9 +884,9 @@ function drawLoader() {
     <div class="sub">${esc(p ? p.name : "")}${size ? " · " + size : ""} · ${fmtDuration(job.elapsed)}</div>
     ${bar}
     <ol class="stages">${list}</ol>
-    ${job.summary ? `<div class="help">Compared to the previous build: ${esc(job.summary)}</div>` : running && job.stage === 2 ? `<div class="help">Steam only uploads changed files. The whole folder is scanned first; for big games this takes a few minutes.</div>` : ""}
+    ${job.summary ? `<div class="help">${t("Compared to the previous build: {summary}", { summary: esc(tMsg(job.summary)) })}</div>` : running && job.stage === 2 ? `<div class="help">${t("Steam only uploads changed files. The whole folder is scanned first; for big games this takes a few minutes.")}</div>` : ""}
     ${note}
-    <details ${loaderLog ? "open" : ""} id="ldDetails"><summary>steamcmd log</summary><div class="log" id="ldLog">${esc(job.lines.join("\n") || WAIT)}</div></details>
+    <details ${loaderLog ? "open" : ""} id="ldDetails"><summary>${t("steamcmd log")}</summary><div class="log" id="ldLog">${esc(job.lines.join("\n") || WAIT())}</div></details>
     <div class="loader-actions">${actions}</div>
   </div>`;
   el.hidden = false;
@@ -777,13 +906,14 @@ function drawRun() {
   if (!job || job.projectId !== sel) { box.innerHTML = ""; return; }
   let head, note = "";
   if (job.status === "running") {
-    const eta = job.eta != null ? " · " + fmtEta(job.eta) + " left" : "";
-    head = `<b><span class="spin"></span>${job.preview ? "Preview" : "Uploading v" + esc(job.version)}… <span class="help">${esc(STAGES[job.stage] || "")}${job.overall != null && job.stage >= 1 ? " · " + job.overall + "%" : ""}${eta} · ${fmtDuration(job.elapsed)}</span></b><span class="row"><button class="btn small" id="showLoader">Full screen</button><button class="btn small danger" id="cancelBtn">Cancel</button></span>`;
+    const eta = job.eta != null ? " · " + t("{time} left", { time: fmtEta(job.eta) }) : "";
+    const stage = STAGES[job.stage] ? t(STAGES[job.stage]) : "";
+    head = `<b><span class="spin"></span>${job.preview ? t("Preview…") : t("Uploading v{version}…", { version: esc(job.version) })} <span class="help">${esc(stage)}${job.overall != null && job.stage >= 1 ? " · " + job.overall + "%" : ""}${esc(eta)} · ${fmtDuration(job.elapsed)}</span></b><span class="row"><button class="btn small" id="showLoader">${t("Full screen")}</button><button class="btn small danger" id="cancelBtn">${t("Cancel")}</button></span>`;
   } else {
-    head = `<b>Last run</b><button class="btn small ghost" id="closeRun">Close</button>`;
+    head = `<b>${t("Last run")}</b><button class="btn small ghost" id="closeRun">${t("Close")}</button>`;
     note = resultNote();
   }
-  const wait = job.status === "running" && !job.lines.length ? WAIT : "";
+  const wait = job.status === "running" && !job.lines.length ? WAIT() : "";
   const old = $("logBox");
   const stick = !old || old.scrollTop + old.clientHeight >= old.scrollHeight - 30;
   box.innerHTML = `<div class="run"><div class="run-head">${head}</div>${note}<div class="log" id="logBox">${esc(job.lines.join("\n") || wait)}</div></div>`;
@@ -798,14 +928,14 @@ function drawRun() {
 async function steamLogin() {
   try {
     await call("login");
-    toast("Enter your password and Steam Guard code in the \"Steam login\" tab. Close the tab when it's done; the login is remembered.", 9000);
+    toast(t("Enter your password and Steam Guard code in the \"Steam login\" tab. Close the tab when it's done; the login is remembered."), 9000);
   } catch (e) { toast(e.message, 7000); }
 }
 
 // ---- settings page ----------------------------------------------------------
-function openSettings(t) {
+function openSettings(which) {
   view = "settings";
-  if (t) tab = t;
+  if (which) tab = which;
   closeModal();
   render();
   refreshSteam(true);
@@ -815,9 +945,9 @@ const TABS = [["general", "General"], ["look", "Appearance"], ["notify", "Notifi
 
 function settingsView() {
   if (!TABS.some(([id]) => id === tab)) tab = "general";
-  const tabs = TABS.map(([id, name]) => `<button class="tab ${tab === id ? "on" : ""}" data-tab="${id}">${name}</button>`).join("");
+  const tabs = TABS.map(([id, name]) => `<button class="tab ${tab === id ? "on" : ""}" data-tab="${id}">${t(name)}</button>`).join("");
   const pane = { general: generalPane, look: lookPane, notify: notifyPane }[tab]();
-  return `<div class="settings"><nav class="tabs"><h1>Settings</h1>${tabs}<button class="tab" id="backBtn" style="margin-top:12px">← Back to games</button></nav><div class="pane">${pane}</div></div>`;
+  return `<div class="settings"><nav class="tabs"><h1>${t("Settings")}</h1>${tabs}<button class="tab" id="backBtn" style="margin-top:12px">${t("← Back to games")}</button></nav><div class="pane">${pane}</div></div>`;
 }
 
 const toggle = (key, on) => `<label class="toggle"><input type="checkbox" data-set="${key}" ${on ? "checked" : ""}><i></i></label>`;
@@ -829,26 +959,26 @@ const badText = (text) => `<span style="color:var(--bad)">${text}</span>`;
 function steamCard() {
   const s = steam;
   let rows;
-  if (!s) rows = `<div class="card-body help">Reading Steam Core…</div>`;
-  else if (!s.available || s.error) rows = `<div class="card-body"><div class="note bad" style="margin:0">${esc(s.error || "Steam Core is not available.")}</div></div>`;
+  if (!s) rows = `<div class="card-body help">${t("Reading Steam Core…")}</div>`;
+  else if (!s.available || s.error) rows = `<div class="card-body"><div class="note bad" style="margin:0">${esc(tMsg(s.error) || t("Steam Core is not available."))}</div></div>`;
   else {
-    const sdk = s.sdk && s.sdk.version ? `v${esc(s.sdk.version)}${s.sdk.date ? " · " + esc(s.sdk.date) : ""}${s.sdk.busy ? " · " + (s.sdk.busy === "zip" ? "installing…" : "updating steamcmd…") : ""}` : "";
-    rows = setrow("Steam username", s.username ? okText(esc(s.username) + " ✓") : badText("Not set"), "")
-      + setrow("steamcmd", s.steamcmdFound ? okText("Found ✓") + `<br><code>${esc(s.steamcmdPath)}</code>` : badText("Not found"), "")
-      + setrow("Steamworks SDK", sdk || "Not found (steamcmd is not inside an SDK folder)", "");
+    const sdk = s.sdk && s.sdk.version ? `v${esc(s.sdk.version)}${s.sdk.date ? " · " + esc(s.sdk.date) : ""}${s.sdk.busy ? " · " + (s.sdk.busy === "zip" ? t("installing…") : t("updating steamcmd…")) : ""}` : "";
+    rows = setrow(t("Steam username"), s.username ? okText(esc(s.username) + " ✓") : badText(t("Not set")), "")
+      + setrow("steamcmd", s.steamcmdFound ? okText(t("Found ✓")) + `<br><code>${esc(s.steamcmdPath)}</code>` : badText(t("Not found")), "")
+      + setrow("Steamworks SDK", sdk || t("Not found (steamcmd is not inside an SDK folder)"), "");
   }
   return `<section class="card"><h2>Steam</h2>
-      <div class="card-body help" style="padding-bottom:0">Your Steam username, steamcmd and the Steamworks SDK are managed by <b>Steam Core</b> and shared with other Steam modules. Your password is never stored: you sign in once in a terminal tab and steamcmd remembers the login.</div>
+      <div class="card-body help" style="padding-bottom:0">${t("Your Steam username, steamcmd and the Steamworks SDK are managed by <b>Steam Core</b> and shared with other Steam modules. Your password is never stored: you sign in once in a terminal tab and steamcmd remembers the login.")}</div>
       ${rows}
-      <div class="setrow"><span></span><div class="ctl"><button class="btn" id="sLogin" ${steamReady() ? "" : "disabled"}>Steam login</button><button class="btn primary" id="sCore">Open Steam Core settings</button></div></div>
+      <div class="setrow"><span></span><div class="ctl"><button class="btn" id="sLogin" ${steamReady() ? "" : "disabled"}>${t("Steam login")}</button><button class="btn primary" id="sCore">${t("Open Steam Core settings")}</button></div></div>
     </section>`;
 }
 
 function generalPane() {
   return `${steamCard()}
-    <section class="card"><h2>Data</h2>
-      ${setrow("Import from an older version", "Choose an old data folder (the one with <code>config.json</code>); games, history and logs are copied. Existing entries are kept.", `<button class="btn" id="sImport">Choose folder…</button>`)}
-      ${setrow("Data folder", `<code>${esc(S.dataDir)}</code>`, `<button class="btn" id="sData">Open in Explorer</button>`)}
+    <section class="card"><h2>${t("Data")}</h2>
+      ${setrow(t("Import from an older version"), t("Choose an old data folder (the one with <code>config.json</code>); games, history and logs are copied. Existing entries are kept."), `<button class="btn" id="sImport">${t("Choose folder…")}</button>`)}
+      ${setrow(t("Data folder"), `<code>${esc(S.dataDir)}</code>`, `<button class="btn" id="sData">${t("Open in Explorer")}</button>`)}
     </section>`;
 }
 
@@ -858,26 +988,31 @@ function lookPane() {
     const pv = c
       ? `<div class="pv" style="background:${c[0]}"><i style="background:${c[1]};border-right:1px solid ${c[3]}"></i><div class="pm"><s style="background:${c[2]};width:60%"></s><s style="background:${c[3]};width:85%"></s><s style="background:${c[3]};width:45%"></s></div></div>`
       : `<div class="pv" style="background:linear-gradient(135deg,#0e1116 50%,#f4f5f7 50%)"><i></i><div class="pm"><s style="background:#62b0ff;width:60%"></s><s style="background:#888;width:85%"></s></div></div>`;
-    return `<button class="theme ${s.theme === id ? "on" : ""}" data-theme-pick="${id}">${pv}<span>${name}</span></button>`;
+    return `<button class="theme ${s.theme === id ? "on" : ""}" data-theme-pick="${id}">${pv}<span>${t(name)}</span></button>`;
   }).join("");
   const accents = ACCENTS.map((c) => `<button class="acc ${s.accent === c ? "on" : ""}" data-accent="${c}" style="background:${c}" title="${c}"></button>`).join("");
   const custom = s.accent && !ACCENTS.includes(s.accent);
-  return `<section class="card"><h2>Theme</h2><div class="themes">${themes}</div></section>
-    <section class="card"><h2>Color and style</h2>
-      ${setrow("Accent color", "Buttons, selected items and the progress bar use this color.", `<div class="accents"><button class="btn small ghost ${!s.accent ? "on" : ""}" data-accent="">Theme's</button>${accents}<label class="acc custom ${custom ? "on" : ""}" title="Custom color"><input type="color" id="accCustom" value="${esc(s.accent || "#62b0ff")}"></label></div>`)}
-      ${setrow("Text size", "Makes the whole interface bigger or smaller.", `<input type="range" min="80" max="140" step="5" data-range="fontScale" value="${s.fontScale}"><span class="rangeval" id="rv-fontScale">${s.fontScale}%</span>`)}
-      ${setrow("Corners", "How round cards and buttons are.", `<input type="range" min="0" max="18" step="1" data-range="radius" value="${s.radius}"><span class="rangeval" id="rv-radius">${s.radius}px</span>`)}
-      ${setrow("Density", "Line spacing and padding.", seg("density", s.density, [["compact", "Compact"], ["normal", "Normal"], ["comfy", "Comfy"]]))}
-      ${setrow("Font", "", seg("font", s.font, [["system", "Segoe UI"], ["bahnschrift", "Bahnschrift"], ["mono", "Monospace"]]))}
-      <div class="setrow"><span></span><div class="ctl"><button class="btn small ghost" id="lookReset">Reset to defaults</button></div></div>
+  // "English" and "Türkçe" are always shown in their own language.
+  const langs = [["system", t("System")], ["en", "English"], ["tr", "Türkçe"]];
+  return `<section class="card"><h2>${t("Language")}</h2>
+      ${setrow(t("Interface language"), t("“System” follows the Windows display language."), seg("language", s.language || "system", langs))}
+    </section>
+    <section class="card"><h2>${t("Theme")}</h2><div class="themes">${themes}</div></section>
+    <section class="card"><h2>${t("Color and style")}</h2>
+      ${setrow(t("Accent color"), t("Buttons, selected items and the progress bar use this color."), `<div class="accents"><button class="btn small ghost ${!s.accent ? "on" : ""}" data-accent="">${t("Theme's")}</button>${accents}<label class="acc custom ${custom ? "on" : ""}" title="${esc(t("Custom color"))}"><input type="color" id="accCustom" value="${esc(s.accent || "#62b0ff")}"></label></div>`)}
+      ${setrow(t("Text size"), t("Makes the whole interface bigger or smaller."), `<input type="range" min="80" max="140" step="5" data-range="fontScale" value="${s.fontScale}"><span class="rangeval" id="rv-fontScale">${s.fontScale}%</span>`)}
+      ${setrow(t("Corners"), t("How round cards and buttons are."), `<input type="range" min="0" max="18" step="1" data-range="radius" value="${s.radius}"><span class="rangeval" id="rv-radius">${s.radius}px</span>`)}
+      ${setrow(t("Density"), t("Line spacing and padding."), seg("density", s.density, [["compact", t("Compact")], ["normal", t("Normal")], ["comfy", t("Comfy")]]))}
+      ${setrow(t("Font"), "", seg("font", s.font, [["system", "Segoe UI"], ["bahnschrift", "Bahnschrift"], ["mono", t("Monospace")]]))}
+      <div class="setrow"><span></span><div class="ctl"><button class="btn small ghost" id="lookReset">${t("Reset to defaults")}</button></div></div>
     </section>`;
 }
 
 function notifyPane() {
   const s = S.settings;
-  return `<section class="card"><h2>Notifications</h2>
-      ${setrow("Desktop notification", "Shows a Windows notification when an upload finishes, fails or is cancelled, also while this tab is closed. Click it to open the game.", toggle("notifications", s.notifications))}
-      ${setrow("Sound", "Play a sound when an upload finishes.", toggle("soundOnDone", s.soundOnDone))}
+  return `<section class="card"><h2>${t("Notifications")}</h2>
+      ${setrow(t("Desktop notification"), t("Shows a Windows notification when an upload finishes, fails or is cancelled, also while this tab is closed. Click it to open the game."), toggle("notifications", s.notifications))}
+      ${setrow(t("Sound"), t("Play a sound when an upload finishes."), toggle("soundOnDone", s.soundOnDone))}
     </section>`;
 }
 
@@ -948,7 +1083,7 @@ function closeModal() {
 }
 
 function confirmBox(title, text, action, fn) {
-  openModal(`<h2>${esc(title)}</h2><p class="help" style="font-size:13px">${esc(text)}</p><div class="foot"><button class="btn" data-close>Cancel</button><button class="btn danger" id="okBtn">${esc(action)}</button></div>`);
+  openModal(`<h2>${esc(title)}</h2><p class="help" style="font-size:13px">${esc(text)}</p><div class="foot"><button class="btn" data-close>${t("Cancel")}</button><button class="btn danger" id="okBtn">${esc(action)}</button></div>`);
   $("okBtn").onclick = async () => { closeModal(); try { await fn(); } catch (e) { toast(e.message); } };
 }
 
@@ -974,34 +1109,34 @@ function readProject() {
 function drawProject(error) {
   const depots = pd.depots.map((d, i) => `<div class="depot">
       <label class="f">Depot ID<input type="text" id="dId${i}" value="${esc(d.id)}" placeholder="${esc(pd.appId ? String(+pd.appId + 1) : "1001")}" spellcheck="false"></label>
-      <label class="f">Build folder (the folder with the game's .exe)
-        <span class="row"><input type="text" id="dPath${i}" value="${esc(d.path)}" spellcheck="false"><button class="btn" data-browse="dPath${i}">Browse…</button></span>
+      <label class="f">${t("Build folder (the folder with the game's .exe)")}
+        <span class="row"><input type="text" id="dPath${i}" value="${esc(d.path)}" spellcheck="false"><button class="btn" data-browse="dPath${i}">${t("Browse…")}</button></span>
       </label>
-      <label class="f full">Files to exclude (comma separated)
-        <span class="row"><input type="text" id="dEx${i}" value="${esc((d.exclude || []).join(", "))}" placeholder="*.pdb" spellcheck="false"><button class="btn" data-unity="${i}" title="Adds the Unity folders that should not be shipped">Unity preset</button>${pd.depots.length > 1 ? `<button class="btn danger" data-rm="${i}">Remove</button>` : ""}</span>
+      <label class="f full">${t("Files to exclude (comma separated)")}
+        <span class="row"><input type="text" id="dEx${i}" value="${esc((d.exclude || []).join(", "))}" placeholder="*.pdb" spellcheck="false"><button class="btn" data-unity="${i}" title="${esc(t("Adds the Unity folders that should not be shipped"))}">${t("Unity preset")}</button>${pd.depots.length > 1 ? `<button class="btn danger" data-rm="${i}">${t("Remove")}</button>` : ""}</span>
       </label>
     </div>`).join("");
-  const colors = PROJECT_COLORS.map((c) => `<button class="acc ${pd.color === c ? "on" : ""}" data-pcolor="${c}" style="background:${c || "var(--accent)"}" title="${c ? c : "Accent color"}"></button>`).join("");
-  openModal(`<h2>${pd.id ? "Edit game" : "Add game"}</h2>
+  const colors = PROJECT_COLORS.map((c) => `<button class="acc ${pd.color === c ? "on" : ""}" data-pcolor="${c}" style="background:${c || "var(--accent)"}" title="${c ? c : esc(t("Accent color"))}"></button>`).join("");
+  openModal(`<h2>${pd.id ? t("Edit game") : t("Add game")}</h2>
     <div class="grid">
-      <label class="f">Game name<input type="text" id="pName" value="${esc(pd.name)}"></label>
+      <label class="f">${t("Game name")}<input type="text" id="pName" value="${esc(pd.name)}"></label>
       <label class="f">App ID<input type="text" id="pApp" value="${esc(pd.appId)}" placeholder="480" spellcheck="false"></label>
-      <div class="f full">Sidebar color<div class="colors">${colors}</div></div>
+      <div class="f full">${t("Sidebar color")}<div class="colors">${colors}</div></div>
     </div>
-    <div class="side-title" style="padding:18px 0 8px">Depots</div>
+    <div class="side-title" style="padding:18px 0 8px">${t("Depots")}</div>
     ${depots}
-    <button class="btn dashed" id="addDepot">+ Add depot</button>
+    <button class="btn dashed" id="addDepot">${t("+ Add depot")}</button>
     <div class="grid" style="margin-top:16px">
-      <label class="f">Beta branches (comma separated)<input type="text" id="pBranches" value="${esc((pd.branches || []).join(", "))}" placeholder="beta, test" spellcheck="false">
-        <span class="help">Create the branch in Steamworks first.</span></label>
-      <label class="f">Source folder (optional)
-        <span class="row"><input type="text" id="pRepo" value="${esc(pd.repoPath)}" spellcheck="false"><button class="btn" data-browse="pRepo">Browse…</button></span>
-        <span class="help">If it is a git repository, each upload records the commit; if it is a Unity project, the version is suggested from it.</span></label>
+      <label class="f">${t("Beta branches (comma separated)")}<input type="text" id="pBranches" value="${esc((pd.branches || []).join(", "))}" placeholder="beta, test" spellcheck="false">
+        <span class="help">${t("Create the branch in Steamworks first.")}</span></label>
+      <label class="f">${t("Source folder (optional)")}
+        <span class="row"><input type="text" id="pRepo" value="${esc(pd.repoPath)}" spellcheck="false"><button class="btn" data-browse="pRepo">${t("Browse…")}</button></span>
+        <span class="help">${t("If it is a git repository, each upload records the commit; if it is a Unity project, the version is suggested from it.")}</span></label>
     </div>
     <div class="err" id="pErr">${esc(error || "")}</div>
     <div class="foot">
-      ${pd.id ? `<button class="btn danger" id="pDelete">Delete game</button>` : "<span></span>"}
-      <span class="row"><button class="btn" data-close>Cancel</button><button class="btn primary" id="pSave">Save</button></span>
+      ${pd.id ? `<button class="btn danger" id="pDelete">${t("Delete game")}</button>` : "<span></span>"}
+      <span class="row"><button class="btn" data-close>${t("Cancel")}</button><button class="btn primary" id="pSave">${t("Save")}</button></span>
     </div>`);
   $("addDepot").onclick = () => { readProject(); pd.depots.push({ id: "", path: "", exclude: [] }); drawProject(); };
   $$("[data-rm]").forEach((b) => { b.onclick = () => { readProject(); pd.depots.splice(+b.dataset.rm, 1); drawProject(); }; });
@@ -1014,7 +1149,7 @@ function drawProject(error) {
   }; });
   $$("[data-browse]").forEach((b) => { b.onclick = async () => {
     const field = b.dataset.browse;
-    const r = await call("pickFolder", { start: $(field).value || undefined, title: field === "pRepo" ? "Choose the source folder" : "Choose the build folder" });
+    const r = await call("pickFolder", { start: $(field).value || undefined, title: field === "pRepo" ? t("Choose the source folder") : t("Choose the build folder") });
     if (r.path) $(field).value = r.path;
   }; });
   $("pSave").onclick = async () => {
@@ -1026,12 +1161,12 @@ function drawProject(error) {
       closeModal(); render(); loadScan();
     } catch (e) { $("pErr").textContent = e.message; }
   };
-  if ($("pDelete")) $("pDelete").onclick = () => confirmBox(`Delete "${pd.name}"?`, "The game is removed from this tool. Its history entries and the builds on Steam stay as they are.", "Delete game", async () => { S = await call("deleteProject", { id: pd.id }); remember(""); render(); loadScan(); });
+  if ($("pDelete")) $("pDelete").onclick = () => confirmBox(t("Delete \"{name}\"?", { name: pd.name }), t("The game is removed from this tool. Its history entries and the builds on Steam stay as they are."), t("Delete game"), async () => { S = await call("deleteProject", { id: pd.id }); remember(""); render(); loadScan(); });
 }
 
 async function openLog(id) {
   const r = await call("log", { id });
-  openModal(`<h2>steamcmd log</h2><div class="log" style="max-height:60vh">${esc(r.text || "No log for this entry.")}</div><div class="foot"><span></span><button class="btn primary" data-close>Close</button></div>`);
+  openModal(`<h2>${t("steamcmd log")}</h2><div class="log" style="max-height:60vh">${esc(r.text || t("No log for this entry."))}</div><div class="foot"><span></span><button class="btn primary" data-close>${t("Close")}</button></div>`);
 }
 
 // ---- start ----------------------------------------------------------------
@@ -1055,9 +1190,18 @@ window.addEventListener("focus", () => refreshSteam());
 window.uploader.on("job", onJob);
 window.uploader.on("started", onStarted);
 window.uploader.on("finished", onFinished);
-window.uploader.on("toast", (t) => toast(t, 7000));
+window.uploader.on("steamLive", onSteamLive);
+window.uploader.on("toast", (msg) => toast(tMsg(msg), 7000));
 window.uploader.on("steam", (s) => setSteam(s));
-window.uploader.on("settings", (s) => { if (S) { S.settings = s; applyLook(s); } });
+window.uploader.on("settings", (s) => {
+  if (!S) return;
+  const langChanged = (S.settings && S.settings.language) !== s.language;
+  S.settings = s;
+  applyLook(s);
+  if (langChanged) { applyLang(); render(); if (ent && !$("overlay").hidden) drawEntry(); }
+});
+// "System" follows the OS language; it can change while the app is open.
+window.addEventListener("languagechange", () => { if (S) render(); });
 window.uploader.on("nav:project", (id) => { view = "project"; remember(id); closeModal(); render(); loadScan(); });
 
 (async function init() {

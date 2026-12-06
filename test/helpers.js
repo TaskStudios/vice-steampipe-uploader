@@ -25,6 +25,11 @@ function fakeSteamCore(over = {}) {
     if (sc.fail[name]) throw Object.assign(new Error("steam-core says " + sc.fail[name]), { code: sc.fail[name] });
     if (name === "config") return JSON.parse(JSON.stringify(sc.cfg));
     if (name === "steamcmd.resolve") return sc.resolve;
+    if (name === "apps.betas") {
+      if (!sc.cfg.hasPublisherKey) throw Object.assign(new Error("No publisher Web API key is set."), { code: "NO_PUBLISHER_KEY" });
+      if (!sc.betas) throw Object.assign(new Error("no export apps.betas"), { code: "NO_EXPORT" });
+      return JSON.parse(JSON.stringify(sc.betas));
+    }
     if (name === "steamcmd.openLogin") {
       if (!sc.cfg.username) throw Object.assign(new Error("No Steam username set."), { code: "NO_USERNAME" });
       return { opened: true };

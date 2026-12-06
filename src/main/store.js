@@ -12,6 +12,7 @@ const DEFAULT_SETTINGS = {
   fontScale: 100,          // percent
   density: "normal",       // compact | normal | comfy
   font: "system",          // system | bahnschrift | mono
+  language: "system",      // system (follows Windows) | en | tr
   radius: 10,              // corner radius (px)
   // notifications
   notifications: true,

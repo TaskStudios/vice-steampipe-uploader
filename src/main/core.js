@@ -10,12 +10,14 @@ const { EventEmitter } = require("events");
 const runner = require("./runner");
 const vdf = require("./vdf");
 const versioning = require("./versioning");
+const steaminfo = require("./steaminfo");
 const { ApiError } = require("./errors");
 const { Store, newId, DEFAULT_SETTINGS, OBSOLETE_SETTINGS, LEGACY_THEMES } = require("./store");
 
 const THEMES = ["system", "steam", "violet", "forest", "night", "sand", "light"];
 const DENSITIES = ["compact", "normal", "comfy"];
 const FONTS = ["system", "bahnschrift", "mono"];
+const LANGUAGES = ["system", "en", "tr"];
 
 const BRANCH = /^[A-Za-z0-9_-]{1,64}$/;
 const NUMBER = /^\d{1,12}$/;
@@ -104,6 +106,7 @@ class Core extends EventEmitter {
     if ("radius" in body) s.radius = clamp(body.radius, 0, 18, 10);
     if ("density" in body) s.density = DENSITIES.includes(body.density) ? body.density : "normal";
     if ("font" in body) s.font = FONTS.includes(body.font) ? body.font : "system";
+    if ("language" in body) s.language = LANGUAGES.includes(body.language) ? body.language : "system";
     for (const k of ["notifications", "soundOnDone"]) {
       if (k in body) s[k] = !!body[k];
     }
@@ -224,6 +227,58 @@ class Core extends EventEmitter {
     return this.state();
   }
 
+  // ---- what is live on Steam ------------------------------------------------------
+  // project.steamLive = { fetchedAt, source: "webapi"|"steamcmd", branches: { name: { buildId,
+  // timeUpdated } }, privateHidden, error }. Read from Steam itself, so a build set live in
+  // Steamworks (or by someone else) shows up. "public" is Steam's name for the default branch.
+  // With a publisher Web API key in Steam Core every branch is read; without one, steamcmd only
+  // sees branches that have no password (privateHidden: the others were left out).
+  syncLive(body = {}) {
+    const p = this.store.project(str(body.projectId));
+    if (!p) return Promise.reject(new ApiError("Game not found."));
+    if (this.running()) return Promise.reject(new ApiError("Steam can be checked again when the upload has finished."));
+    this._syncFor = this._syncFor || {};
+    if (this._syncFor[p.id]) return this._syncFor[p.id]; // already checking this game
+    // One steamcmd at a time: queue behind a check of another game.
+    const run = (this._syncing || Promise.resolve()).then(() => this._syncLive(p));
+    const mine = run.finally(() => {
+      if (this._syncing === mine) this._syncing = null;
+      delete this._syncFor[p.id];
+    });
+    this._syncing = mine;
+    this._syncFor[p.id] = mine;
+    return mine;
+  }
+
+  async _syncLive(p) {
+    const prev = p.steamLive || null;
+    let result;
+    try {
+      const betas = typeof this.steam.betas === "function" ? await this.steam.betas(p.appId) : null;
+      if (betas) {
+        const branches = {};
+        for (const b of betas) if (b.name && b.buildId) branches[b.name] = { buildId: String(b.buildId), timeUpdated: +b.timeUpdated || 0 };
+        result = { source: "webapi", branches, privateHidden: false };
+      } else {
+        const { steamcmd, username } = await this.steam.forUpload();
+        const r = await steaminfo.viaSteamcmd(steamcmd, username, p.appId);
+        result = { source: "steamcmd", branches: r.branches, privateHidden: r.privateHidden };
+      }
+      result.fetchedAt = Math.floor(Date.now() / 1000);
+      result.error = "";
+    } catch (err) {
+      // Keep what we knew, with the error, so the badges don't vanish on a network hiccup.
+      result = { ...(prev || { source: "", branches: {}, privateHidden: false }), error: err.message || String(err), errorAt: Math.floor(Date.now() / 1000), needsLogin: !!err.needsLogin };
+    }
+    const cur = this.store.project(p.id); // the game may have been deleted meanwhile
+    if (cur) {
+      cur.steamLive = result;
+      this.store.saveConfig();
+      this.emit("steamLive", { projectId: p.id, steamLive: result });
+    }
+    return result;
+  }
+
   // ---- upload -------------------------------------------------------------
   // body: { projectId, version, notes?, branch?, preview?, agent?, by? }
   async upload(body = {}) {
@@ -243,6 +298,8 @@ class Core extends EventEmitter {
 
     // Steam username and steamcmd come from Steam Core.
     const { steamcmd, username } = await this.steam.forUpload();
+    // A Steam check may be using steamcmd; two at once in one folder get in each other's way.
+    if (this._syncing) await this._syncing.catch(() => {});
 
     let files = 0, bytes = 0;
     for (const d of project.depots) {

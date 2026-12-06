@@ -4,7 +4,7 @@
 
 const { contextBridge, ipcRenderer, webFrame } = require("electron");
 
-const EVENTS = ["job", "started", "finished", "settings", "steam", "toast", "nav:project"];
+const EVENTS = ["job", "started", "finished", "settings", "steam", "steamLive", "toast", "nav:project"];
 
 contextBridge.exposeInMainWorld("uploader", {
   async call(method, body) {

@@ -13,19 +13,19 @@
   <div class="grow"></div>
   <div class="tb-right">
     <span class="pill" id="cmdPill"></span>
-    <button class="btn ghost" id="loginBtn">Steam login</button>
+    <button class="btn ghost" id="loginBtn" data-i18n="Steam login">Steam login</button>
   </div>
 </header>
 
 <div class="layout">
   <aside class="side">
-    <div class="side-title">Games</div>
+    <div class="side-title" data-i18n="Games">Games</div>
     <nav id="projectList"></nav>
-    <button class="btn dashed" id="addProjectBtn">+ Add game</button>
+    <button class="btn dashed" id="addProjectBtn" data-i18n="+ Add game">+ Add game</button>
     <div class="side-foot">
       <button class="navbtn" id="settingsBtn">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
-        Settings
+        <span data-i18n="Settings">Settings</span>
       </button>
     </div>
   </aside>
@@ -35,6 +35,7 @@
 <div class="overlay" id="overlay" hidden><div class="modal" id="modal" role="dialog" aria-modal="true"></div></div>
 <div class="loader" id="loader" hidden></div>
 <div class="toast" id="toast" hidden></div>
+<script src="i18n.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

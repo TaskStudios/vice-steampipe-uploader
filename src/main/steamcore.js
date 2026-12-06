@@ -86,6 +86,21 @@ class SteamLink {
 
   /** Opens the Vice terminal tab "Steam login" (steamcmd +login <username> +quit). */
   openLogin() { return this.call("steamcmd.openLogin"); }
+
+  /**
+   * Every branch and its live BuildID from Steam (Steam Core 0.1.2+, publisher Web API key):
+   * [{ name, buildId, timeUpdated, requiresPassword }], or null when there is no publisher key or
+   * Steam Core is too old to have apps.betas. Other errors throw.
+   */
+  async betas(appId) {
+    const c = (await this.call("config")) || {};
+    if (!c.hasPublisherKey) return null;
+    try { return await this.call("apps.betas", [String(appId)], { timeoutMs: 60000 }); }
+    catch (err) {
+      if (err.code === "NO_EXPORT" || err.code === "NO_PUBLISHER_KEY") return null;
+      throw err;
+    }
+  }
 }
 
 module.exports = { SteamLink, explain, STEAM_CORE, MESSAGES };

@@ -26,6 +26,22 @@ if (mode === "nologin") {
   process.exit(0); // the real steamcmd may also exit with 0 on errors
 }
 say("OK");
+if (args.includes("+app_info_print")) {
+  // App info like the real one: FAKE_BRANCHES = {"public":"111","beta":"222"}, FAKE_PRIVATE=1 adds
+  // "privatebranches" "1" (password-protected branches hidden).
+  const appId = args[args.indexOf("+app_info_print") + 1];
+  if (process.env.FAKE_APPINFO === "none") { say(`No app info for AppID ${appId} found, requesting...`); process.exit(0); }
+  const branches = JSON.parse(process.env.FAKE_BRANCHES || '{"public":"111"}');
+  say(`AppID : ${appId}, change number : 1/0, last change : Sun Dec  6 02:00:00 2026`);
+  say(`"${appId}"\n{\n\t"common"\n\t{\n\t\t"name"\t\t"Test Game"\n\t}\n\t"depots"\n\t{\n\t\t"1001"\n\t\t{\n\t\t\t"name"\t\t"Content"\n\t\t}`);
+  say(`\t\t"branches"\n\t\t{`);
+  for (const [name, id] of Object.entries(branches)) say(`\t\t\t"${name}"\n\t\t\t{\n\t\t\t\t"buildid"\t\t"${id}"\n\t\t\t\t"timeupdated"\t\t"1751078256"\n\t\t\t}`);
+  say(`\t\t}`);
+  if (process.env.FAKE_PRIVATE === "1") say(`\t\t"privatebranches"\t\t"1"`);
+  say(`\t}\n}`);
+  say("Unloading Steam API...OK");
+  process.exit(0);
+}
 const script = args[args.indexOf("+run_app_build") + 1];
 const text = fs.readFileSync(script, "utf8");
 const preview = text.includes('"Preview" "1"');

@@ -10,6 +10,7 @@ const { Core, ApiError } = require("./core");
 const { SteamLink, STEAM_CORE, explain } = require("./steamcore");
 const { TOOL_SPECS, createTools } = require("./tools");
 const { createModuleApi, authorize, EXPORTS } = require("./moduleApi");
+const i18n = require("../renderer/i18n");
 
 const steam = new SteamLink({
   call: (id, name, args, options) => vice.modules.call(id, name, args, options),
@@ -20,6 +21,14 @@ const core = new Core({ dataDir: vice.dataDir, version: app.getVersion(), steam 
 vice.log("data folder:", vice.dataDir);
 
 const send = (channel, data) => vice.ui.send(channel, data);
+
+// ---- language ------------------------------------------------------------------
+// The UI picks its own language; the backend needs it only for desktop notifications.
+function systemLocale() {
+  try { if (app.getLocale) { const l = app.getLocale(); if (l) return l; } } catch { /* not in Vice's shim */ }
+  try { return Intl.DateTimeFormat().resolvedOptions().locale || ""; } catch { return ""; }
+}
+function useLanguage() { i18n.setLang(core.store.settings.language, systemLocale()); }
 
 // ---- notifications ----------------------------------------------------------
 // We can't tell whether the tab is in front, so every finished upload is announced.
@@ -40,11 +49,13 @@ function onFinished(entry) {
   send("finished", entry);
   const s = core.store.settings;
   if (s.notifications) {
+    useLanguage();
+    const { t, tMsg } = i18n;
     const name = `${entry.projectName} v${entry.version}`;
     const open = () => send("nav:project", entry.projectId);
-    if (entry.status === "success") notify(entry.preview ? "Preview finished" : "Uploaded to Steam", entry.preview ? name : `${name}${entry.buildId ? " · BuildID " + entry.buildId : ""}`, open);
-    else if (entry.status === "failed") notify("Upload failed", `${name}\n${entry.hint || ""}`.trim(), open);
-    else if (entry.status === "cancelled") notify("Upload cancelled", name, open);
+    if (entry.status === "success") notify(t(entry.preview ? "Preview finished" : "Uploaded to Steam"), entry.preview ? name : `${name}${entry.buildId ? " · BuildID " + entry.buildId : ""}`, open);
+    else if (entry.status === "failed") notify(t("Upload failed"), `${name}\n${tMsg(entry.hint || "")}`.trim(), open);
+    else if (entry.status === "cancelled") notify(t("Upload cancelled"), name, open);
   } else if (s.soundOnDone) shell.beep();
 }
 
@@ -52,6 +63,11 @@ core.on("job", (snap) => send("job", snap));
 core.on("started", (info) => send("started", info));
 core.on("finished", onFinished);
 core.on("settings", (s) => send("settings", s));
+core.on("steamLive", (info) => send("steamLive", info));
+// After a real upload, read again what is live on Steam (the upload may have set a branch live).
+core.on("finished", (e) => {
+  if (e.status === "success" && !e.preview) setTimeout(() => core.syncLive({ projectId: e.projectId }).catch(() => {}), 3000);
+});
 
 // ---- Steam Core status --------------------------------------------------------
 async function pushSteam() {
@@ -126,6 +142,7 @@ const METHODS = {
   updateNotes: (b) => core.updateNotes({ id: b.id, notes: b.notes }),
   rollbackInfo: (b) => core.rollbackInfo({ id: b.id }),
   markLive: (b) => core.markLive({ id: b.id, branch: b.branch }),
+  syncLive: (b) => core.syncLive({ projectId: b.projectId }),
   upload: (b) => core.upload({ projectId: b.projectId, version: b.version, notes: b.notes, branch: b.branch, preview: b.preview }),
   job: (b) => core.jobStatus(b && b.since),
   cancel: () => core.cancel(),
