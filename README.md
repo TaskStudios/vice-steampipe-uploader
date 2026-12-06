@@ -83,17 +83,23 @@ works exactly the same:
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
-| `steampipe-uploader_games` | — | the set-up games: name, App ID, depots, last version |
+| `steampipe-uploader_games` | — | the set-up games: name, App ID, depots with their folders, branches, last version, and what is live on Steam (when checked) |
 | `steampipe-uploader_status` | — | progress of the running upload (or idle) and the last 5 uploads |
 | `steampipe-uploader_suggest_version` | `game` | next version suggestion with the reason and the commits since the last upload |
-| `steampipe-uploader_upload` | `game` (name or App ID), `version`, `notes?`, `preview?` (default false) | uploads and waits for the result |
+| `steampipe-uploader_upload` | `game` (name or App ID), `version`, `notes?`, `preview?` (default false), `folder?` / `folders?`, `remember_folder?`, `branch?` | uploads and waits for the result |
 
-Example prompt: *"Upload version 0.8.2 of My Game with these notes: fixed the door bug, faster
-loading."*
+Example prompts: *"Upload version 0.8.2 of My Game with these notes: fixed the door bug, faster
+loading."* · *"Upload the build in D:\Builds\Dev_12-06b as 0.9.6 and set it live on develop."*
 
 - `upload` opens the SteamPipe Uploader tab, so you watch the upload as usual (and can cancel it).
-  It never sets a branch live. It refuses while another upload runs and when that version was
-  already uploaded. **Stop** in Agent Tools cancels the upload the agent started.
+  It refuses while another upload runs and when that version was already uploaded. **Stop** in
+  Agent Tools cancels the upload the agent started.
+- `folder` uploads a build from another folder this time (`folders: { "<depotId>": "<folder>" }`
+  for games with several depots); `remember_folder: true` also saves it as the game's folder. The
+  folder that was uploaded is kept in the history entry.
+- `branch` sets that branch live after the upload, the same as **Set live on …** in the tab. Only
+  the game's own branches are accepted (no typo creates a new branch); `default` can't be set live
+  by steamcmd. Without `branch` nothing is set live.
 - Uploads started by an agent are marked "by AI (<agent>)" in the history.
 - The agents' own permission prompts still apply. Tools are registered when SteamPipe Uploader's
   backend runs (open its tab once after installing Agent Tools).

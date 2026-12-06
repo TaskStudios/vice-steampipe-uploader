@@ -35,17 +35,41 @@ class Store {
   constructor(dir) {
     this.dir = path.resolve(dir);
     for (const sub of ["", "logs", "scripts", "output"]) fs.mkdirSync(path.join(this.dir, sub), { recursive: true });
-    this.config = this._read("config.json", { settings: {}, projects: [] });
-    this.config.settings = { ...DEFAULT_SETTINGS, ...(this.config.settings || {}) };
-    for (const k of OBSOLETE_SETTINGS) delete this.config.settings[k];
-    const s = this.config.settings;
-    if (LEGACY_THEMES[s.theme]) s.theme = LEGACY_THEMES[s.theme];
-    this.config.projects = this.config.projects || [];
+    this._loadConfig();
     this.history = this._read("history.json", []);
     // Mark entries left "running" when the app stopped mid-upload.
     let dirty = false;
     for (const e of this.history) if (e.status === "running") { e.status = "interrupted"; dirty = true; }
     if (dirty) this.saveHistory();
+  }
+
+  _loadConfig() {
+    this.config = this._read("config.json", { settings: {}, projects: [] });
+    this._configStamp = this._stamp("config.json");
+    this.config.settings = { ...DEFAULT_SETTINGS, ...(this.config.settings || {}) };
+    for (const k of OBSOLETE_SETTINGS) delete this.config.settings[k];
+    const s = this.config.settings;
+    if (LEGACY_THEMES[s.theme]) s.theme = LEGACY_THEMES[s.theme];
+    this.config.projects = this.config.projects || [];
+  }
+
+  _stamp(name) {
+    try { const st = fs.statSync(this.path(name)); return `${st.mtimeMs}:${st.size}`; } catch { return ""; }
+  }
+
+  /**
+   * Re-reads config.json when something else changed it since we last read or wrote it (a
+   * person or an agent editing the file while Vice runs). Returns true when it was reloaded.
+   */
+  reloadIfChanged() {
+    const now = this._stamp("config.json");
+    if (!now || now === this._configStamp) return false;
+    // Only take a complete, valid file: a half-written one is skipped and tried again later.
+    let raw;
+    try { raw = JSON.parse(fs.readFileSync(this.path("config.json"), "utf8")); } catch { return false; }
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.projects)) return false;
+    this._loadConfig();
+    return true;
   }
 
   path(...parts) { return path.join(this.dir, ...parts); }
@@ -62,7 +86,7 @@ class Store {
   }
 
   get settings() { return this.config.settings; }
-  saveConfig() { this._write("config.json", this.config); }
+  saveConfig() { this._write("config.json", this.config); this._configStamp = this._stamp("config.json"); }
   saveHistory() { this._write("history.json", this.history); }
   project(id) { return this.config.projects.find((p) => p.id === id) || null; }
   entry(id) { return this.history.find((e) => e.id === id) || null; }

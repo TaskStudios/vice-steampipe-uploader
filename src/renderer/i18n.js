@@ -35,6 +35,7 @@
     "Unknown import source.": "Bilinmeyen içe aktarma kaynağı.",
     "steamcmd can't set the \"default\" branch live; do that in the Steamworks dashboard.": "steamcmd \"default\" dalını canlıya alamaz; bunu Steamworks panelinden yap.",
     "Unknown action.": "Bilinmeyen işlem.",
+    "folders must map Depot IDs to folders.": "folders, Depot ID'leri klasörlerle eşlemeli.",
     // Steam Core (steamcore.js)
     "Steam Core is not installed or is turned off. Turn it on in Vice → Modules.": "Steam Core kurulu değil ya da kapalı. Vice → Modules'tan aç.",
     "This Steam Core version is too old. Update Steam Core in Vice → Modules.": "Bu Steam Core sürümü çok eski. Vice → Modules'tan Steam Core'u güncelle.",
@@ -178,6 +179,7 @@
     "Status": "Durum",
     "Branch": "Dal",
     "Size": "Boyut",
+    "Folder": "Klasör",
     "Date": "Tarih",
     "Delete this entry from the history?": "Bu kayıt geçmişten silinsin mi?",
     "The build on Steam is not touched; only this record is removed.": "Steam'deki build'e dokunulmaz; yalnızca bu kayıt silinir.",
@@ -329,6 +331,7 @@
     [/^Branch names may only contain letters, digits, - and _: (.*)$/, "Dal adlarında yalnızca harf, rakam, - ve _ olabilir: $1"],
     [/^No uploader data \(config\.json\) found in (.*)$/, "$1 içinde uploader verisi (config.json) bulunamadı"],
     [/^Choose the build folder for depot (.+)\.$/, "Depot $1 için build klasörünü seç."],
+    [/^This game has no depot (.+)\.$/, "Bu oyunun $1 numaralı depot'u yok."],
     [/^Folder of depot (.+?) is empty: (.*)$/, "Depot $1 klasörü boş: $2"],
     [/^Folder of depot (.+?) not found: (.*)$/, "Depot $1 klasörü bulunamadı: $2"],
     [/^v(.+?) has already been uploaded \(BuildID (.*?)\)\. Use a higher version number\.$/, "v$1 zaten yüklenmiş (BuildID $2). Daha yüksek bir sürüm numarası kullan."],

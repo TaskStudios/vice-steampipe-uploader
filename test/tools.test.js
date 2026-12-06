@@ -27,10 +27,16 @@ test("games and game lookup", async () => {
   const { core } = setup();
   core.saveProject({ name: "Other Game", appId: "2000", depots: [{ id: "2001", path: core.store.dir }] });
   const { handlers } = createTools(core);
-  assert.deepEqual(await handlers.games(), [
-    { name: "Test Game", appId: "1000", depots: ["1001"], branches: ["beta"], lastVersion: null },
-    { name: "Other Game", appId: "2000", depots: ["2001"], branches: [], lastVersion: null },
+  const games = await handlers.games();
+  assert.deepEqual(games, [
+    { name: "Test Game", appId: "1000", depots: [{ id: "1001", folder: core.store.config.projects[0].depots[0].path }], branches: ["beta"], lastVersion: null },
+    { name: "Other Game", appId: "2000", depots: [{ id: "2001", folder: core.store.dir }], branches: [], lastVersion: null },
   ]);
+  // What is live on Steam, once checked
+  core.store.config.projects[0].steamLive = { fetchedAt: 1, source: "steamcmd", privateHidden: true, branches: { public: { buildId: "9" } } };
+  const g = (await handlers.games())[0];
+  assert.deepEqual(g.liveOnSteam, { default: { buildId: "9", version: null } });
+  assert.match(g.liveOnSteamNote, /Password-protected branches/);
   assert.equal(findGame(core, "1000").name, "Test Game");
   assert.equal(findGame(core, 2000).name, "Other Game");
   assert.equal(findGame(core, "test game").appId, "1000");
@@ -146,4 +152,66 @@ test("upload: Steam Core not set up", async () => {
   await assert.rejects(handlers.upload({ game: "Test Game", version: "1.0.0" }, {}), /No Steam username is set/);
   const st = await handlers.status();
   assert.deepEqual(st, { uploading: false, running: null, recent: [] });
+});
+
+test("upload: another build folder this time, optionally remembered", async () => {
+  const fs = require("fs");
+  const path = require("path");
+  const { core, root } = setup();
+  const { handlers } = createTools(core);
+  const fresh = path.join(root, "build-new");
+  fs.mkdirSync(fresh);
+  fs.writeFileSync(path.join(fresh, "game.exe"), Buffer.alloc(4096));
+  fs.writeFileSync(path.join(fresh, "data.pak"), Buffer.alloc(1024));
+  const oldFolder = core.store.config.projects[0].depots[0].path;
+
+  const r = await handlers.upload({ game: "Test Game", version: "2.0.0", folder: fresh }, { agent: "claude" });
+  assert.equal(r.status, "success");
+  assert.deepEqual(r.folders, { 1001: fresh });
+  assert.equal(core.store.history[0].files, 2); // the new folder was scanned and uploaded
+  assert.ok(fs.readFileSync(path.join(core.store.dir, "scripts", "depot_build_1001.vdf"), "utf8").includes(fresh));
+  assert.equal(core.store.config.projects[0].depots[0].path, oldFolder); // not remembered
+
+  const r2 = await handlers.upload({ game: "Test Game", version: "2.0.1", folder: fresh, remember_folder: true }, { agent: "claude" });
+  assert.equal(r2.status, "success");
+  assert.equal(core.store.config.projects[0].depots[0].path, fresh);
+
+  await assert.rejects(handlers.upload({ game: "Test Game", version: "2.0.2", folder: path.join(root, "missing") }), /not found/);
+  await assert.rejects(handlers.upload({ game: "Test Game", version: "2.0.2", folders: { 9999: fresh } }), /no depot 9999/);
+  await assert.rejects(handlers.upload({ game: "Test Game", version: "2.0.2", folder: "" }), /folder must be a folder path/);
+});
+
+test("upload: branch sets it live, only the game's own branches", async () => {
+  const { core } = setup();
+  const { handlers } = createTools(core);
+  await assert.rejects(handlers.upload({ game: "Test Game", version: "3.0.0", branch: "develop" }), /has no branch "develop"\. Its branches: beta/);
+  await assert.rejects(handlers.upload({ game: "Test Game", version: "3.0.0", branch: "default" }), /default branch/);
+  await assert.rejects(handlers.upload({ game: "Test Game", version: "3.0.0", branch: "beta", preview: true }), /preview never sets/);
+  const r = await handlers.upload({ game: "Test Game", version: "3.0.0", branch: "BETA" }, { agent: "claude" });
+  assert.equal(r.status, "success");
+  assert.equal(r.branch, "beta");
+  assert.ok(require("fs").readFileSync(require("path").join(core.store.dir, "scripts", "app_build_1000.vdf"), "utf8").includes('"SetLive" "beta"'));
+  assert.equal(core.store.config.projects[0].live.beta.entryId, core.store.history[0].id);
+});
+
+test("an edit made to config.json while running is picked up", async () => {
+  const fs = require("fs");
+  const path = require("path");
+  const { core, root } = setup();
+  const fresh = path.join(root, "edited");
+  fs.mkdirSync(fresh);
+  fs.writeFileSync(path.join(fresh, "game.exe"), Buffer.alloc(100));
+  const file = path.join(core.store.dir, "config.json");
+  const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+  cfg.projects[0].depots[0].path = fresh;
+  await new Promise((r) => setTimeout(r, 20)); // a different mtime
+  fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n");
+  const done = finished(core);
+  await core.upload({ projectId: cfg.projects[0].id, version: "4.0.0" });
+  const e = await done;
+  assert.equal(e.folders["1001"], fresh); // the edited folder, not the one in memory
+  // a half-written file is ignored (the last good config stays)
+  fs.writeFileSync(file, "{ \"projects\": [");
+  assert.equal(core.store.reloadIfChanged(), false);
+  assert.equal(core.state().projects.length, 1);
 });

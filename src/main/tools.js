@@ -18,7 +18,7 @@ const TOOL_SPECS = [
   },
   {
     name: "upload",
-    description: "Upload a game's build to Steam via SteamPipe and wait for the result. Doesn't set any branch live. preview: true only checks the build.",
+    description: "Upload a build to Steam and wait for the result. folder: a build in another folder (don't edit the uploader's files). branch: set it live. preview: check only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -26,6 +26,10 @@ const TOOL_SPECS = [
         version: { type: "string", description: "New version, e.g. 1.2.3" },
         notes: { type: "string", description: "What changed (first line = Steamworks build description)" },
         preview: { type: "boolean", description: "Check only, upload nothing (default false)" },
+        folder: { type: "string", description: "Build folder to upload this time (games with one depot). Default: the game's folder, see games" },
+        folders: { type: "object", description: "Several depots: { \"<depotId>\": \"<folder>\" }", additionalProperties: { type: "string" } },
+        remember_folder: { type: "boolean", description: "Also save folder/folders as the game's folders (default false)" },
+        branch: { type: "string", description: "Set this branch live after the upload; one of the game's branches. Only when the user asked to set it live" },
       },
       required: ["game", "version"],
     },
@@ -62,6 +66,7 @@ function entrySummary(e) {
   };
   if (e.status === "failed" && e.hint) out.error = e.hint;
   if (e.agent) out.by = e.agent;
+  if (e.folders) out.folders = e.folders;
   return out;
 }
 
@@ -98,10 +103,24 @@ function createTools(core, opts = {}) {
   });
 
   const handlers = {
-    games: async () => core.store.config.projects.map((p) => ({
-      name: p.name, appId: p.appId, depots: p.depots.map((d) => d.id),
-      branches: p.branches || [], lastVersion: p.lastVersion || null,
-    })),
+    games: async () => {
+      core.store.reloadIfChanged();
+      return core.store.config.projects.map((p) => {
+        const out = {
+          name: p.name, appId: p.appId, depots: p.depots.map((d) => ({ id: d.id, folder: d.path })),
+          branches: p.branches || [], lastVersion: p.lastVersion || null,
+        };
+        const sl = p.steamLive;
+        if (sl && sl.fetchedAt) {
+          out.liveOnSteam = Object.fromEntries(Object.entries(sl.branches || {}).map(([name, b]) => {
+            const e = core.store.history.find((x) => x.projectId === p.id && x.buildId === b.buildId && x.status === "success" && !x.preview);
+            return [name === "public" ? "default" : name, { buildId: b.buildId, version: e ? e.version : null }];
+          }));
+          if (sl.privateHidden) out.liveOnSteamNote = "Password-protected branches are not listed (no publisher Web API key in Steam Core).";
+        }
+        return out;
+      });
+    },
 
     status: async () => {
       const now = running();
@@ -120,11 +139,32 @@ function createTools(core, opts = {}) {
     },
 
     upload: async (args = {}, meta = {}) => {
+      core.store.reloadIfChanged();
       const p = findGame(core, args.game);
       if (typeof args.version !== "string" && typeof args.version !== "number") throw fail("version is required, e.g. \"1.2.3\".");
       if (args.notes != null && typeof args.notes !== "string") throw fail("notes must be a string.");
       if (args.preview != null && typeof args.preview !== "boolean") throw fail("preview must be true or false.");
       const notes = (args.notes || "").slice(0, 4000);
+      // Build folder for this upload.
+      let folders = null;
+      if (args.folders != null) {
+        if (typeof args.folders !== "object" || Array.isArray(args.folders)) throw fail("folders must be an object: { \"<depotId>\": \"<folder>\" }.");
+        folders = args.folders;
+      } else if (args.folder != null) {
+        if (typeof args.folder !== "string" || !args.folder.trim()) throw fail("folder must be a folder path.");
+        if (p.depots.length !== 1) throw fail(`${p.name} has ${p.depots.length} depots (${p.depots.map((d) => d.id).join(", ")}). Use folders: { "<depotId>": "<folder>" }.`);
+        folders = { [p.depots[0].id]: args.folder };
+      }
+      // Branch to set live (only the game's own branches, so a typo can't create a new one).
+      let branch = "";
+      if (args.branch != null && args.branch !== "") {
+        if (typeof args.branch !== "string") throw fail("branch must be a string.");
+        const known = p.branches || [];
+        branch = known.find((b) => b.toLowerCase() === args.branch.trim().toLowerCase()) || "";
+        if (args.branch.trim().toLowerCase() === "default") throw fail("steamcmd can't set the default branch live; the user does that in Steamworks.");
+        if (!branch) throw fail(`${p.name} has no branch "${args.branch}". Its branches: ${known.join(", ") || "none (add them in the game's settings)"}.`);
+        if (args.preview === true) throw fail("A preview never sets a branch live; leave out branch or preview.");
+      }
       if (core.running()) {
         const r = running();
         throw fail(`An upload is already running (${r.game} v${r.version}). Wait for it; check it with status.`);
@@ -134,6 +174,7 @@ function createTools(core, opts = {}) {
       const { entryId } = await core.upload({
         projectId: p.id, version: String(args.version), notes, preview: args.preview === true,
         agent: (meta && meta.agent) || "AI agent",
+        folders, rememberFolders: args.remember_folder === true, branch,
       });
       const callId = meta && meta.callId;
       if (callId) calls.set(callId, entryId);

@@ -77,6 +77,7 @@ class Core extends EventEmitter {
   }
 
   state() {
+    this.store.reloadIfChanged();
     return {
       version: this.version,
       settings: this.publicSettings(),
@@ -280,9 +281,12 @@ class Core extends EventEmitter {
   }
 
   // ---- upload -------------------------------------------------------------
-  // body: { projectId, version, notes?, branch?, preview?, agent?, by? }
+  // body: { projectId, version, notes?, branch?, preview?, agent?, by?, folders?, rememberFolders? }
+  //   folders: { <depotId>: path } builds to upload this time instead of the game's depot folders;
+  //   rememberFolders: also save them as the game's folders.
   async upload(body = {}) {
     if (this.running()) throw new ApiError("An upload is already running.");
+    this.store.reloadIfChanged(); // the config may have been edited outside this module
     const project = this.store.project(str(body.projectId));
     if (!project) throw new ApiError("Game not found.");
     const version = str(body.version).replace(/^[vV]/, "");
@@ -291,6 +295,17 @@ class Core extends EventEmitter {
     const branch = str(body.branch);
     if (branch && (!BRANCH.test(branch) || branch.toLowerCase() === "default")) throw new ApiError("Invalid branch name.");
     const notes = str(body.notes);
+    const override = {};
+    if (body.folders != null) {
+      if (typeof body.folders !== "object" || Array.isArray(body.folders)) throw new ApiError("folders must map Depot IDs to folders.");
+      for (const [id, raw] of Object.entries(body.folders)) {
+        if (!project.depots.some((d) => d.id === String(id))) throw new ApiError(`This game has no depot ${id}.`);
+        const fp = unquote(raw);
+        if (!fp) throw new ApiError(`Choose the build folder for depot ${id}.`);
+        override[String(id)] = path.resolve(fp);
+      }
+    }
+    const depots = project.depots.map((d) => (override[d.id] ? { ...d, path: override[d.id] } : d));
     if (!preview) {
       const old = this.uploaded(project.id, version);
       if (old) throw new ApiError(`v${version} has already been uploaded (BuildID ${old.buildId || "?"}). Use a higher version number.`);
@@ -302,7 +317,7 @@ class Core extends EventEmitter {
     if (this._syncing) await this._syncing.catch(() => {});
 
     let files = 0, bytes = 0;
-    for (const d of project.depots) {
+    for (const d of depots) {
       if (!runner.isDir(d.path)) throw new ApiError(`Folder of depot ${d.id} not found: ${d.path}`);
       const st = await runner.scanFolder(d.path);
       if (!st.files) throw new ApiError(`Folder of depot ${d.id} is empty: ${d.path}`);
@@ -310,7 +325,7 @@ class Core extends EventEmitter {
     }
     if (this.running()) throw new ApiError("An upload is already running.");
 
-    const commit = await runner.gitInfo(project.repoPath || project.depots[0].path);
+    const commit = await runner.gitInfo(project.repoPath || depots[0].path);
     const first = notes ? notes.split(/\r?\n/)[0] : "";
     let desc = "v" + version + (first ? " - " + first : "") + (commit ? ` [${commit}]` : "");
     desc = desc.slice(0, 240);
@@ -319,13 +334,18 @@ class Core extends EventEmitter {
     const script = this.store.path("scripts", `app_build_${project.appId}.vdf`);
     const output = this.store.path("output", project.appId);
     fs.mkdirSync(output, { recursive: true });
-    fs.writeFileSync(script, vdf.appBuild(project.appId, desc, project.depots, output, branch, preview), "utf8");
-    for (const d of project.depots) fs.writeFileSync(this.store.path("scripts", vdf.depotFileName(d.id)), vdf.depotBuild(d), "utf8");
+    fs.writeFileSync(script, vdf.appBuild(project.appId, desc, depots, output, branch, preview), "utf8");
+    for (const d of depots) fs.writeFileSync(this.store.path("scripts", vdf.depotFileName(d.id)), vdf.depotBuild(d), "utf8");
+    if (Object.keys(override).length && body.rememberFolders) {
+      project.depots = depots.map((d) => ({ ...d }));
+      this.store.saveConfig();
+    }
 
     const entry = {
       id: entryId, projectId: project.id, projectName: project.name, appId: project.appId,
       version, notes, branch: preview ? "" : branch, preview, status: "running",
       buildId: "", commit, files, bytes, startedAt: Math.floor(Date.now() / 1000), duration: 0, hint: "", desc,
+      folders: Object.fromEntries(depots.map((d) => [d.id, d.path])), // what was uploaded
     };
     const agent = str(body.agent).slice(0, 32);
     if (agent) entry.agent = agent;

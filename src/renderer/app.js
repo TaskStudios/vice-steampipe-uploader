@@ -597,6 +597,7 @@ function drawEntry() {
     metaRow(t("Branch"), branchText),
     metaRow(t("Live now"), liveNow.length ? liveNow.map(liveBadge).join(" ") : ""),
     metaRow(t("Size"), `${fmtBytes(e.bytes)} · ${nFiles(e.files)}`),
+    metaRow(t("Folder"), e.folders ? Object.entries(e.folders).map(([id, f]) => `<code>${esc(f)}</code>${Object.keys(e.folders).length > 1 ? ` <span class="sub">(depot ${esc(id)})</span>` : ""}`).join("<br>") : ""),
     metaRow(t("Changes"), e.summary ? esc(tMsg(e.summary)) : ""),
     metaRow("Git", e.commit ? `<code>${esc(e.commit)}</code>` : ""),
     metaRow(t("Started by"), by),
