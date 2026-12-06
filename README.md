@@ -19,6 +19,12 @@ Pick a game, type a version, press **Upload to Steam**. SteamPipe Uploader drive
 - **Version history:** every upload is saved with its version, notes, branch, BuildID, git commit,
   file count/size, duration and the full `steamcmd` log. Uploading the same version of a game twice
   is blocked.
+- **Version details:** click a version to open all of its details. You can edit its notes any time
+  and step through versions with ‹ › (or the arrow keys). The **live** badge shows which build is
+  live on each branch.
+- **Roll back:** set an older build live again. Steam only allows this in the Steamworks dashboard
+  (or with a publisher Web API key, which this module does not ask for). So the dialog copies the
+  BuildID and opens the game's Builds page. You set it live there, then mark it as live here.
 - **Preview builds:** run a SteamPipe preview to check what would be uploaded without creating a
   build on Steam.
 - **Version suggestions** from the last upload, the git commits since then and the Unity project's

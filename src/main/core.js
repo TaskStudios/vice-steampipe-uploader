@@ -41,6 +41,31 @@ class Core extends EventEmitter {
     this.steam = opts.steam || NO_STEAM;
     this.sources = opts.sources || Core.defaultSources(opts.dataDir);
     this.job = null;
+    this._deriveLive();
+  }
+
+  // project.live = { <branch>: { entryId, buildId, at, how } }: which build is live on which
+  // branch, as far as this tool knows (set at upload, or marked after a rollback in Steamworks).
+  // Data from before this existed: the newest successful upload per branch.
+  _deriveLive() {
+    let dirty = false;
+    for (const p of this.store.config.projects) {
+      if (p.live) continue;
+      p.live = {};
+      for (const e of this.store.history) {
+        if (e.projectId !== p.id || e.preview || e.status !== "success" || !e.branch || p.live[e.branch]) continue;
+        p.live[e.branch] = { entryId: e.id, buildId: e.buildId || "", at: e.startedAt + (e.duration || 0), how: "upload" };
+      }
+      dirty = true;
+    }
+    if (dirty) this.store.saveConfig();
+  }
+
+  _setLive(project, entry, branch, how) {
+    const at = Math.floor(Date.now() / 1000);
+    project.live = project.live || {};
+    project.live[branch] = { entryId: entry.id, buildId: entry.buildId || "", at, how };
+    entry.liveLog = (entry.liveLog || []).concat({ branch, at, how }).slice(-20);
   }
 
   running() { return !!(this.job && this.job.status === "running"); }
@@ -117,7 +142,7 @@ class Core extends EventEmitter {
     const color = str(body.color);
     let project = this.store.project(str(body.id));
     if (!project) {
-      project = { id: newId(), lastVersion: "" };
+      project = { id: newId(), lastVersion: "", live: {} };
       this.store.config.projects.push(project);
     }
     Object.assign(project, { name, appId, depots, branches, repoPath: unquote(body.repoPath), color: HEX.test(color) ? color : "" });
@@ -148,6 +173,54 @@ class Core extends EventEmitter {
       this.store.history.splice(this.store.history.indexOf(e), 1);
       this.store.saveHistory();
     }
+    return this.state();
+  }
+
+  // ---- version details --------------------------------------------------------
+  // Notes can be edited later. They are kept here only: the build description on Steam stays
+  // what it was at upload.
+  updateNotes(body = {}) {
+    const e = this.store.entry(str(body.id));
+    if (!e) throw new ApiError("Entry not found.");
+    const notes = String(body.notes == null ? "" : body.notes).replace(/\r\n/g, "\n").trim();
+    if (notes.length > 4000) throw new ApiError("Notes can be at most 4000 characters.");
+    if (notes !== (e.notes || "")) {
+      e.notes = notes;
+      e.notesEditedAt = Math.floor(Date.now() / 1000);
+      this.store.saveHistory();
+    }
+    return this.state();
+  }
+
+  // What a rollback to this build needs. Steam only lets a publisher Web API key (or the
+  // Steamworks dashboard) set an older build live, so the UI sends the user to the builds page.
+  rollbackInfo(body = {}) {
+    const e = this.store.entry(str(body.id));
+    if (!e) throw new ApiError("Entry not found.");
+    const project = this.store.project(e.projectId);
+    if (e.status !== "success" || e.preview || !e.buildId) throw new ApiError("Only an uploaded build with a BuildID can be set live again.");
+    const appId = (project && project.appId) || e.appId;
+    return {
+      buildId: e.buildId,
+      appId,
+      url: `https://partner.steamgames.com/apps/builds/${encodeURIComponent(appId)}`,
+      branches: ["default", ...((project && project.branches) || [])],
+    };
+  }
+
+  // Records that the user set this build live on a branch (in Steamworks), so the "live" badge
+  // stays right. Steam is not contacted.
+  markLive(body = {}) {
+    const e = this.store.entry(str(body.id));
+    if (!e) throw new ApiError("Entry not found.");
+    if (e.status !== "success" || e.preview || !e.buildId) throw new ApiError("Only an uploaded build with a BuildID can be live.");
+    const branch = str(body.branch);
+    if (!BRANCH.test(branch)) throw new ApiError("Choose a branch.");
+    const project = this.store.project(e.projectId);
+    if (!project) throw new ApiError("Game not found.");
+    this._setLive(project, e, branch, "manual");
+    this.store.saveHistory();
+    this.store.saveConfig();
     return this.state();
   }
 
@@ -239,11 +312,15 @@ class Core extends EventEmitter {
       hint: job.status === "failed" ? job.hint : "", summary: job.summary,
       timing: job.timingSummary(),
     });
-    this.store.saveHistory();
     if (job.status === "success" && !e.preview) {
       const p = this.store.project(e.projectId);
-      if (p) { p.lastVersion = e.version; this.store.saveConfig(); }
+      if (p) {
+        p.lastVersion = e.version;
+        if (e.branch) this._setLive(p, e, e.branch, "upload");
+        this.store.saveConfig();
+      }
     }
+    this.store.saveHistory();
     this.emit("finished", { ...e, needsLogin: !!(job.needsLogin && job.status === "failed") });
   }
 
@@ -383,6 +460,7 @@ class Core extends EventEmitter {
     // Re-read the store: obsolete settings are dropped, old theme ids renamed, missing ones filled.
     this.store = new Store(this.store.dir);
     this.store.saveConfig();
+    this._deriveLive();
     this.emit("settings", this.publicSettings());
     return { projects, entries, state: this.state() };
   }

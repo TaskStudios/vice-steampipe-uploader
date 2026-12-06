@@ -371,25 +371,39 @@ function statusBadge(e) {
   return `<span class="badge bad">Failed</span>`;
 }
 
+// entryId -> branches it is live on (project.live, kept by the backend).
+function liveMap(p) {
+  const m = {};
+  for (const [branch, l] of Object.entries(p.live || {})) (m[l.entryId] = m[l.entryId] || []).push(branch);
+  return m;
+}
+
+const LIVE_TITLE = "The build this tool last set live on this branch (at upload, or marked after a rollback)";
+function branchBadges(e, live) {
+  const on = live[e.id] || [];
+  const out = on.map((b) => `<span class="badge live" title="${LIVE_TITLE}">${esc(b)} · live</span>`);
+  if (e.branch && !on.includes(e.branch)) out.push(`<span class="badge">${esc(e.branch)}</span>`);
+  return out.join(" ");
+}
+
+function historyRows(p) {
+  const all = S.history.filter((e) => e.projectId === p.id);
+  const q = (filters[p.id] || "").toLowerCase().trim();
+  return q ? all.filter((e) => [e.version, e.notes, e.buildId, e.branch, e.commit].join(" ").toLowerCase().includes(q)) : all;
+}
+
 function historyView(p) {
   const all = S.history.filter((e) => e.projectId === p.id);
   if (!all.length) return `<div class="empty">No uploads yet. After the first upload every version is listed here.</div>`;
-  // The "live" badge does not depend on the search.
-  const liveIds = new Set();
-  const seen = {};
-  for (const e of all) if (e.branch && e.status === "success" && !seen[e.branch]) { seen[e.branch] = true; liveIds.add(e.id); }
-  const q = (filters[p.id] || "").toLowerCase().trim();
-  const rows = q ? all.filter((e) => [e.version, e.notes, e.buildId, e.branch, e.commit].join(" ").toLowerCase().includes(q)) : all;
+  const live = liveMap(p); // the "live" badge does not depend on the search
+  const rows = historyRows(p);
   if (!rows.length) return `<div class="empty">No entries match the search.</div>`;
   const body = rows.map((e) => {
-    let branch = `<span class="sub">—</span>`;
-    if (e.branch && e.status === "success") {
-      branch = liveIds.has(e.id) ? `<span class="badge live" title="The last build this tool set live on this branch">${esc(e.branch)} · live</span>` : `<span class="badge">${esc(e.branch)}</span>`;
-    } else if (e.branch) branch = `<span class="badge">${esc(e.branch)}</span>`;
+    const branch = branchBadges(e, live) || `<span class="sub">—</span>`;
     const sub = [e.notes ? esc(e.notes.split("\n")[0]) : "", e.commit ? `git <code>${esc(e.commit)}</code>` : "", e.agent ? `by AI (${esc(e.agent)})` : "", e.by ? `via ${esc(e.by)}` : ""].filter(Boolean).join(" · ");
     const diff = e.summary ? `<div class="sub">${esc(e.summary)}</div>` : "";
     const fail = e.status === "failed" && e.hint ? `<div class="sub" style="color:var(--bad)">${esc(e.hint)}</div>` : "";
-    return `<tr>
+    return `<tr class="click" data-open="${esc(e.id)}" title="Show details">
       <td class="ver">v${esc(e.version)}</td>
       <td>${statusBadge(e)}${sub ? `<div class="sub">${sub}</div>` : ""}${diff}${fail}</td>
       <td>${branch}</td>
@@ -404,9 +418,180 @@ function historyView(p) {
     <tbody>${body}</tbody></table></div>`;
 }
 
+function confirmDelete(id) {
+  confirmBox("Delete this entry from the history?", "The build on Steam is not touched; only this record is removed.", "Delete entry", async () => { S = await call("deleteEntry", { id }); render(); });
+}
+
 function bindHistory(p) {
-  $$("[data-log]").forEach((b) => { b.onclick = () => openLog(b.dataset.log); });
-  $$("[data-del]").forEach((b) => { b.onclick = () => confirmBox("Delete this entry from the history?", "The build on Steam is not touched; only this record is removed.", "Delete entry", async () => { S = await call("deleteEntry", { id: b.dataset.del }); render(); }); });
+  $$("[data-log]").forEach((b) => { b.onclick = (ev) => { ev.stopPropagation(); openLog(b.dataset.log); }; });
+  $$("[data-del]").forEach((b) => { b.onclick = (ev) => { ev.stopPropagation(); confirmDelete(b.dataset.del); }; });
+  $$("[data-open]").forEach((tr) => {
+    tr.onclick = () => {
+      if (window.getSelection && String(window.getSelection())) return; // the user is selecting text
+      openEntry(tr.dataset.open);
+    };
+  });
+}
+
+// ---- version details ----------------------------------------------------------
+let ent = null; // { id, notes (draft), rb (rollback info or null), rbOpen }
+
+function openEntry(id) {
+  const e = S.history.find((x) => x.id === id);
+  if (!e) return;
+  ent = { id, notes: e.notes || "", rb: null, rbOpen: false, saving: false };
+  drawEntry();
+}
+
+function entryNeighbours(e) {
+  const p = S.projects.find((x) => x.id === e.projectId);
+  const rows = p ? historyRows(p) : [e];
+  const i = rows.findIndex((x) => x.id === e.id);
+  return { prev: i > 0 ? rows[i - 1] : null, next: i >= 0 && i < rows.length - 1 ? rows[i + 1] : null };
+}
+
+function metaRow(label, value) {
+  return value ? `<div class="k">${esc(label)}</div><div class="v">${value}</div>` : "";
+}
+
+function fmtLive(l) {
+  return `${esc(l.branch)} · ${fmtDate(l.at)}${l.how === "manual" ? " (marked here after a rollback)" : " (at upload)"}`;
+}
+
+function drawEntry() {
+  const e = ent && S.history.find((x) => x.id === ent.id);
+  if (!e) { closeModal(); return; }
+  const p = S.projects.find((x) => x.id === e.projectId);
+  const live = p ? liveMap(p) : {};
+  const { prev, next } = entryNeighbours(e);
+  const running = e.status === "running";
+  const canRollback = e.status === "success" && !e.preview && !!e.buildId;
+  const liveNow = live[e.id] || [];
+  const by = [e.agent ? `AI (${esc(e.agent)})` : "", e.by ? `via ${esc(e.by)}` : ""].filter(Boolean).join(" · ");
+  const branchText = e.preview ? "Preview, nothing was set live"
+    : e.branch ? `Set live on <b>${esc(e.branch)}</b> at upload` : "Uploaded only, not set live";
+  const meta = [
+    metaRow("BuildID", e.buildId ? `<code>${esc(e.buildId)}</code> <button class="btn small ghost" id="eCopy">Copy</button>` : ""),
+    metaRow("Uploaded", `${fmtDate(e.startedAt)}${running ? "" : ` · took ${fmtDuration(e.duration)}`}`),
+    metaRow("Branch", branchText),
+    metaRow("Live now", liveNow.length ? liveNow.map((b) => `<span class="badge live">${esc(b)} · live</span>`).join(" ") : ""),
+    metaRow("Size", `${fmtBytes(e.bytes)} · ${nFiles(e.files)}`),
+    metaRow("Changes", e.summary ? esc(e.summary) : ""),
+    metaRow("Git", e.commit ? `<code>${esc(e.commit)}</code>` : ""),
+    metaRow("Started by", by),
+    metaRow("On Steam", e.desc ? `<span class="sub">${esc(e.desc)}</span>` : ""),
+    metaRow("Error", e.status === "failed" && e.hint ? `<span style="color:var(--bad)">${esc(e.hint)}</span>` : ""),
+  ].join("");
+  const liveLog = (e.liveLog || []).slice().reverse();
+  const dirty = ent.notes.trim() !== (e.notes || "");
+
+  let rollback = "";
+  if (canRollback) {
+    if (!ent.rbOpen) {
+      rollback = `<div class="rb"><div><b>Roll back to this build</b><div class="help">Players on a branch get v${esc(e.version)} again. Nothing is uploaded.</div></div>
+        <button class="btn" id="rbStart">Roll back…</button></div>`;
+    } else {
+      const rb = ent.rb;
+      const branches = rb ? rb.branches : [];
+      const pick = branches.map((b) => `<option value="${esc(b)}" ${b === (e.branch || "") ? "selected" : ""}>${esc(b)}${b === "default" ? " (what players get)" : ""}</option>`).join("");
+      rollback = `<div class="rb open">
+        <b>Roll back to v${esc(e.version)}</b>
+        <ol class="rbsteps">
+          <li>Steam only lets you set an older build live in Steamworks.
+            <button class="btn small primary" id="rbOpen" ${rb ? "" : "disabled"}>Copy BuildID &amp; open Steamworks</button></li>
+          <li>On the <b>Builds</b> page find BuildID <code>${esc(e.buildId)}</code>, choose the branch and click <b>Set build live now</b>.
+            <div class="help">The <b>default</b> branch of a released game also needs a confirmation in the Steam Mobile app.</div></li>
+          <li>Then record it here so the <b>live</b> badge stays right:
+            <span class="row"><select id="rbBranch">${pick}</select><button class="btn small" id="rbMark" ${rb ? "" : "disabled"}>Mark as live</button></span></li>
+        </ol>
+        <div class="err" id="rbErr"></div>
+      </div>`;
+    }
+  }
+
+  openModal(`<div class="entry">
+    <div class="entry-head">
+      <h2>v${esc(e.version)} ${statusBadge(e)}</h2>
+      <span class="row">
+        <button class="btn small ghost" id="ePrev" ${prev ? "" : "disabled"} title="Newer (←)">‹</button>
+        <button class="btn small ghost" id="eNext" ${next ? "" : "disabled"} title="Older (→)">›</button>
+        <button class="btn small ghost" data-close title="Close (Esc)">✕</button>
+      </span>
+    </div>
+    <div class="sub-line">${esc(e.projectName || (p && p.name) || "")} · App ${esc(e.appId || (p && p.appId) || "")}</div>
+    <div class="emeta">${meta}</div>
+    <label class="f full">Notes
+      <textarea id="eNotes" rows="5" placeholder="What changed in this version? Add notes any time.">${esc(ent.notes)}</textarea>
+      <span class="help">${e.notesEditedAt ? `Edited ${fmtDate(e.notesEditedAt)}. ` : ""}Notes are kept here; the build description on Steam stays as it was uploaded.</span>
+    </label>
+    ${liveLog.length ? `<div class="live-log"><div class="k">Live history</div>${liveLog.map((l) => `<div class="sub">${fmtLive(l)}</div>`).join("")}</div>` : ""}
+    ${rollback}
+    <div class="foot">
+      <span class="row">${running ? "" : `<button class="btn small ghost" id="eLog">Log</button><button class="btn small ghost danger" id="eDel">Delete</button>`}</span>
+      <span class="row"><span class="help" id="eSaved"></span><button class="btn primary" id="eSave" ${dirty ? "" : "disabled"}>Save notes</button></span>
+    </div>
+  </div>`, { wide: true, onClose: saveEntryNotes });
+
+  const notes = $("eNotes");
+  notes.oninput = () => { ent.notes = notes.value; $("eSave").disabled = notes.value.trim() === (e.notes || ""); $("eSaved").textContent = ""; };
+  $("eSave").onclick = async () => { await saveEntryNotes(); };
+  if ($("eCopy")) $("eCopy").onclick = () => copyText(e.buildId, "BuildID copied.");
+  if ($("ePrev")) $("ePrev").onclick = () => moveEntry(prev);
+  if ($("eNext")) $("eNext").onclick = () => moveEntry(next);
+  if ($("eLog")) $("eLog").onclick = async () => { await saveEntryNotes(); ent = null; openLog(e.id); };
+  if ($("eDel")) $("eDel").onclick = async () => { await saveEntryNotes(); ent = null; confirmDelete(e.id); };
+  if ($("rbStart")) $("rbStart").onclick = async () => {
+    ent.rbOpen = true;
+    try { ent.rb = await call("rollbackInfo", { id: e.id }); } catch (err) { toast(err.message); }
+    drawEntry();
+  };
+  if ($("rbOpen")) $("rbOpen").onclick = async () => {
+    await copyText(ent.rb.buildId, `BuildID ${ent.rb.buildId} copied. Paste it into the search on the Builds page.`);
+    call("openExternal", { url: ent.rb.url });
+  };
+  if ($("rbMark")) $("rbMark").onclick = async () => {
+    const branch = $("rbBranch").value;
+    try {
+      S = await call("markLive", { id: e.id, branch });
+      ent.rbOpen = false;
+      render();
+      drawEntry();
+      toast(`v${e.version} marked as live on ${branch}.`);
+    } catch (err) { $("rbErr").textContent = err.message; }
+  };
+}
+
+async function saveEntryNotes() {
+  if (!ent || ent.saving) return;
+  const e = S.history.find((x) => x.id === ent.id);
+  if (!e || ent.notes.trim() === (e.notes || "")) return;
+  ent.saving = true;
+  try {
+    S = await call("updateNotes", { id: e.id, notes: ent.notes });
+    if ($("eSaved")) { $("eSaved").textContent = "Saved"; $("eSave").disabled = true; }
+    else toast("Notes saved.");
+    if (view === "project" && $("historyBox")) { const p = project(); if (p) { $("historyBox").innerHTML = historyView(p); bindHistory(p); } }
+  } catch (err) { toast(err.message); }
+  finally { if (ent) ent.saving = false; }
+}
+
+async function moveEntry(target) {
+  if (!target) return;
+  await saveEntryNotes();
+  openEntry(target.id);
+}
+
+async function copyText(text, done) {
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const t = document.createElement("textarea");
+    t.value = text;
+    document.body.appendChild(t);
+    t.select();
+    try { document.execCommand("copy"); } catch { /* nothing else to try */ }
+    t.remove();
+  }
+  if (done) toast(done);
 }
 
 function bindProject(p) {
@@ -516,6 +701,7 @@ async function onFinished(entry) {
   delete suggests[entry.projectId];
   S = await call("state");
   render();
+  if (ent && ent.id === entry.id && !$("overlay").hidden) drawEntry(); // its details are open
   loadScan();
 }
 
@@ -738,14 +924,28 @@ function bindSettings() {
 }
 
 // ---- dialogs --------------------------------------------------------------
-function openModal(html) {
+// opts: { wide, onClose }  onClose runs when the dialog is closed (not when it is redrawn).
+let modalOnClose = null;
+function openModal(html, opts = {}) {
+  const wasOpen = !$("overlay").hidden;
   $("modal").innerHTML = html;
+  $("modal").classList.toggle("wide", !!opts.wide);
+  modalOnClose = opts.onClose || null;
   $("overlay").hidden = false;
   $$("[data-close]").forEach((b) => { b.onclick = closeModal; });
   const first = $("modal").querySelector("input[type=text]");
-  if (first) first.focus();
+  if (first && !wasOpen) first.focus();
 }
-function closeModal() { $("overlay").hidden = true; $("modal").innerHTML = ""; }
+function closeModal() {
+  const fn = modalOnClose;
+  modalOnClose = null;
+  // Called before the state is cleared: onClose reads it synchronously, then may await.
+  if (fn) { try { const r = fn(); if (r && r.catch) r.catch(() => {}); } catch { /* ignore */ } }
+  ent = null;
+  $("overlay").hidden = true;
+  $("modal").innerHTML = "";
+  $("modal").classList.remove("wide");
+}
 
 function confirmBox(title, text, action, fn) {
   openModal(`<h2>${esc(title)}</h2><p class="help" style="font-size:13px">${esc(text)}</p><div class="foot"><button class="btn" data-close>Cancel</button><button class="btn danger" id="okBtn">${esc(action)}</button></div>`);
@@ -841,6 +1041,10 @@ $("addProjectBtn").onclick = () => openProject(null);
 $("overlay").addEventListener("mousedown", (e) => { if (e.target === $("overlay")) closeModal(); });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("overlay").hidden) closeModal();
+  else if (ent && !$("overlay").hidden && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !["TEXTAREA", "INPUT", "SELECT"].includes(document.activeElement && document.activeElement.tagName)) {
+    const cur = S.history.find((x) => x.id === ent.id);
+    if (cur) { const n = entryNeighbours(cur); moveEntry(e.key === "ArrowLeft" ? n.prev : n.next); }
+  }
   else if (e.ctrlKey && e.key === ",") { e.preventDefault(); openSettings(); }
   else if (e.ctrlKey && e.key.toLowerCase() === "n" && $("overlay").hidden) { e.preventDefault(); openProject(null); }
 });
